@@ -1,12 +1,12 @@
 # Vinxa Live
 
-A macOS desktop application built with **Tauri v2**, **Rust**, and **React/TypeScript** for local, private live speech transcription using **whisper.cpp** (`whisper-rs`) and encrypted **SQLCipher** storage. Everything runs on-device—no cloud APIs or telemetry.
+A macOS desktop application built with **Tauri v2**, **Rust**, and **React/TypeScript** for local, private live speech transcription using **whisper.cpp** (`whisper-rs`) and encrypted **SQLCipher** storage. Everything runs on-device—no cloud APIs and no telemetry.
 
 ---
 
 ## Prerequisites (Fresh Mac Setup)
 
-Install the required native and JavaScript toolchains before building:
+Install the required toolchains before building:
 
 1. **Xcode Command Line Tools** (provides `clang`, C/C++ headers, and macOS SDKs):
    ```bash
@@ -20,7 +20,7 @@ Install the required native and JavaScript toolchains before building:
    ```bash
    brew install node cmake
    ```
-4. **Perl** (required by `openssl-src` when building vendored OpenSSL for SQLCipher; macOS ships `/usr/bin/perl`, or install via Homebrew if missing):
+4. **Perl** (required by `openssl-src` when compiling vendored OpenSSL for SQLCipher; macOS ships `/usr/bin/perl`):
    ```bash
    perl -v || brew install perl
    ```
@@ -44,23 +44,25 @@ Install the required native and JavaScript toolchains before building:
    npm install
    ```
 
-2. **Download a multilingual Whisper model:**
+2. **Point Vinxa Live at your local Whisper `large-v3-turbo` model:**
+   No model is downloaded by the app. At startup, Vinxa Live searches in this order:
+   1. `VINXA_WHISPER_MODEL_PATH` environment variable
+   2. Saved path in app settings (set via **"Choose model file..."** in the UI)
+   3. Common local directories (`~/Library/Application Support/*/models`, `~/.cache/whisper*`, `~/.cache/huggingface/hub`, `~/models`, `~/projects/**/models`, Homebrew `whisper-cpp`, and `whisper.cpp/models`)
+
+   On this Mac, the verified local GGML model lives at `/Users/shaikniyaz/models/ggml-large-v3-turbo.bin` (~1.5 GB, `ggml` format), which auto-discovery picks up automatically. To override it explicitly in a shell:
    ```bash
-   ./scripts/download-model.sh base
+   export VINXA_WHISPER_MODEL_PATH="/Users/shaikniyaz/models/ggml-large-v3-turbo.bin"
    ```
-   To download the higher-accuracy `small` model instead (or in addition):
-   ```bash
-   ./scripts/download-model.sh small
-   ```
-   Models are saved to `~/Library/Application Support/com.shaikniyaz.vinxa-live/models/`.
+   Or launch the app and click **"Choose model file..."** in **Live** or **Settings** to pick any `whisper.cpp` `.bin` (or supported `.gguf`) model via the native macOS file dialog.
 
 3. **Run in development mode:**
    ```bash
    npm run tauri dev
    ```
-   > **Note on first build speed:** The very first `cargo` build takes a few minutes because it compiles vendored OpenSSL (for SQLCipher), `whisper.cpp` (with Metal on Apple Silicon), and Tauri's Rust crates. Subsequent builds are incremental and fast.
+   > **Note on first build speed:** The first `cargo` build takes several minutes because it compiles vendored OpenSSL (for SQLCipher), `whisper.cpp` (with Metal on Apple Silicon), and Tauri's Rust crates. Subsequent builds are incremental and fast.
 
-4. **Frontend build / typecheck:**
+4. **Frontend build & typecheck:**
    ```bash
    npm run build
    npx tsc --noEmit
@@ -85,15 +87,15 @@ Install the required native and JavaScript toolchains before building:
 ## First-Run Checklist
 
 1. Launch `npm run tauri dev` and wait for Vite + Cargo to finish compiling.
-2. **Grant Microphone Permission:** When you click **Start** for the first time, macOS prompts for microphone access.
-   - During `npm run tauri dev`, macOS grants microphone permission to the **Terminal app or IDE** (e.g., Terminal, iTerm2, VS Code) that launched the dev server.
+2. **Wait for "Model ready":** The `large-v3-turbo` model (~1.5 GB) loads and runs a short warm-up inference on a background thread at startup. The top-right status chip shows **Loading model...** while loading and switches to **Model ready** without freezing the UI.
+3. **Grant Microphone Permission:** When you click **Start** for the first time, macOS prompts for microphone access.
+   - During `npm run tauri dev`, macOS grants permission to the **Terminal app or IDE** (e.g., Terminal, iTerm2, VS Code) that launched the dev server.
    - In a packaged `.app` (`npm run tauri build`), macOS grants permission directly to **Vinxa Live** (`NSMicrophoneUsageDescription` in `src-tauri/Info.plist`).
-3. **What you should see:**
+4. **What you should see:**
    - The **Vinxa Live** main window (`960x680`) opens automatically with a left sidebar (**Live**, **Library**, **Settings**).
-   - The top-right status chip reads **Model ready (base)** (or **Model missing** with the exact download command if you skipped step 2).
-   - Clicking **Start** switches the chip to **Listening**, moves the **Mic** level bar as you speak, streams dimmed italic partial text (`transcript-partial`), and firms up each sentence (`transcript-segment`) when you pause.
-   - Clicking **Stop** finishes and saves the encrypted session so it immediately appears in **Library** and is searchable via FTS5.
-4. **Open the Floating Overlay:** Press **`⌥⌘R`** (`Option + Command + R`) from anywhere to toggle the transparent always-on-top **Live Transcript** overlay window.
+   - Clicking **Start** changes the chip to **Listening**, animates the **Mic** level meter as you speak, streams dimmer italic partial text (`transcript-partial`), and commits finalized segments (`transcript-segment`) with timestamps and auto-detected language badges when you pause.
+   - Clicking **Stop** finishes and saves the encrypted session so it appears in **Library** and is searchable via FTS5.
+5. **Open the Floating Overlay:** Press **`⌥⌘R`** (`Option + Command + R`) from anywhere to toggle the transparent always-on-top **Live Transcript** overlay window.
 
 ---
 
@@ -103,24 +105,27 @@ Install the required native and JavaScript toolchains before building:
 AudioSource (MicSource via cpal, or SystemAudioSource stub)
    │  16 kHz mono f32 PCM chunks
    ▼
-Whisper Worker (background thread, rolling window + RMS VAD gate)
+VAD Collector Thread (RMS gate + 300 ms pre-roll + latest-wins partial slot)
    ├── emits `audio-level` ──────────────────────────────► Main UI meter
-   ├── emits `transcript-partial` ───────────────────────► useTranscript() (Main + Overlay)
+   ▼
+Whisper Inference Thread (background, large-v3-turbo + Metal on Apple Silicon)
+   ├── emits `transcript-partial` & `falling-behind` ────► useTranscript() (Main + Overlay)
    └── on pause ─► SqliteStorage (SQLCipher + Keychain) ─► emits `transcript-segment`
 ```
 
 - **Shared Data Contract (`src-tauri/src/models.rs`)**: `TranscriptSegment` (`speaker`, `language`, `text`, `start_ms`, `end_ms`), `Session`, and `AudioChunk`.
-- **Audio Capture (`src-tauri/src/audio/`)**: `AudioSource` trait (`mod.rs`), `cpal`-based `MicSource` (`mic.rs`) with downmixing + linear resampling (`resample.rs`), and `SystemAudioSource` stub (`system.rs`).
-- **Whisper Pipeline (`src-tauri/src/whisper/`)**: Model lookup & caching (`mod.rs`) and background rolling-window inference worker (`worker.rs`).
-- **Encrypted Storage (`src-tauri/src/storage/`)**: `SqliteStorage` using `rusqlite` + `bundled-sqlcipher-vendored-openssl`, FTS5 trigram search (`search.rs`), versioned migrations (`schema.rs`), and 32-byte key stored in macOS Keychain (`keychain.rs`).
+- **Audio Capture (`src-tauri/src/audio/`)**: `AudioSource` trait (`mod.rs`), `cpal`-based `MicSource` (`mic.rs`) with downmixing + resampling (`resample.rs`), and `SystemAudioSource` stub (`system.rs`).
+- **Whisper Pipeline (`src-tauri/src/whisper/`)**: Model discovery, format verification, background warm-up loader (`mod.rs`), and collector/inference worker threads (`worker.rs`) using the transcribe task (`set_translate(false)`) with multilingual auto-detect (`set_language(None)`).
+- **Encrypted Storage (`src-tauri/src/storage/`)**: `SqliteStorage` using `rusqlite` `0.32` + `bundled-sqlcipher-vendored-openssl`, FTS5 trigram search (`search.rs`), versioned migrations (`schema.rs`), and a random 32-byte key stored in macOS Keychain (`keychain.rs`).
 
 ### Tauri Commands & Events
 
 **Commands (`src-tauri/src/commands.rs`):**
-- `start_transcription(device_name?, model_size?, language?)` — loads/reuses model, opens mic stream, creates DB session, spawns worker.
-- `stop_transcription()` — drains trailing audio, joins worker thread, finishes DB session duration.
-- `list_audio_devices()` — enumerates available macOS microphone inputs.
-- `get_model_status(model_size?)` — checks whether `ggml-base.bin` / `ggml-small.bin` exists and returns the download command if missing.
+- `start_transcription(device_name?, language?)` — waits if model is still loading, opens mic stream, creates DB session, spawns worker.
+- `stop_transcription()` — drains trailing audio, joins worker threads, finishes DB session duration.
+- `list_audio_devices()` — enumerates macOS microphone input devices.
+- `get_model_status()` — returns `{ status, available, path, file_size_bytes, format, message }`.
+- `set_model_path(path)` — validates model format, saves path in app settings, and triggers background load + warm-up.
 - `start_mock_capture()` — fallback demo command emitting 5 alternating mock segments.
 - `list_sessions()`, `load_segments(session_id)`, `search_transcripts(query)`, `delete_session(session_id)` — encrypted session library operations.
 
@@ -128,6 +133,8 @@ Whisper Worker (background thread, rolling window + RMS VAD gate)
 - `transcript-partial` (`TranscriptSegment`)
 - `transcript-segment` (`TranscriptSegment`)
 - `audio-level` (`number` `0.0..1.0`)
+- `falling-behind` (`boolean`)
+- `model-status` (`ModelStatus`)
 - `transcription-status` (`{ state, message }`)
 - `mock-capture-finished` (`()`)
 
@@ -142,7 +149,7 @@ Whisper Worker (background thread, rolling window + RMS VAD gate)
 
 ## What Is Mocked / Not Done Yet
 
-- **System Audio Capture (ScreenCaptureKit)**: Owned by a teammate. Currently `src-tauri/src/audio/system.rs` contains a `SystemAudioSource` stub implementing `AudioSource` with a `TODO(teammate)` marker where ScreenCaptureKit 16 kHz mono f32 chunks will plug into the pipeline.
+- **System Audio Capture (ScreenCaptureKit)**: Owned by a teammate. `src-tauri/src/audio/system.rs` contains a `SystemAudioSource` stub implementing `AudioSource` with a `TODO(teammate)` marker where ScreenCaptureKit 16 kHz mono f32 chunks will plug into the pipeline.
 - **Mock Fallback**: `start_mock_capture` (the **Mock Demo** button in Live view) remains available to exercise the UI event flow without microphone input.
 
 ---
@@ -151,15 +158,18 @@ Whisper Worker (background thread, rolling window + RMS VAD gate)
 
 - **Blank or missing window on `npm run tauri dev`:**
   - Verify `src-tauri/tauri.conf.json` has `"visible": true` on `"main"`, `build.devUrl` matches `vite.config.ts` (`http://localhost:1420`), and both `"main"` and `"overlay"` are listed in `src-tauri/capabilities/default.json`.
-  - Check the terminal for Rust panic/compile errors or open WebView DevTools (`Cmd + Option + I`) to check for JS console errors.
+  - Open WebView DevTools (`Cmd + Option + I`) to check for console errors.
 - **Port `1420` already in use:**
-  - Find and stop the leftover Vite process: `lsof -ti :1420 | xargs kill`
-- **Missing Whisper model error:**
-  - Run `./scripts/download-model.sh base` (or `small`) from the repo root.
+  - Stop any leftover Vite process: `lsof -ti :1420 | xargs kill`
+- **Model not found or wrong format:**
+  - Click **"Choose model file..."** in **Live** or **Settings**, or export `VINXA_WHISPER_MODEL_PATH="/path/to/ggml-large-v3-turbo.bin"`.
+  - `whisper-rs` (`whisper.cpp`) requires a `ggml` `.bin` file (magic `0x67676d6c`). Hugging Face `.safetensors`, MLX, and CTranslate2/faster-whisper models cannot be loaded directly without converting to `ggml`.
 - **Microphone permission denied:**
   - Open **System Settings → Privacy & Security → Microphone** and enable access for your Terminal/IDE (when running `npm run tauri dev`) or **Vinxa Live** (when running a built bundle), then restart the app.
 - **Slow first Rust build / SQLCipher / OpenSSL errors:**
-  - Ensure `xcode-select --install`, `cmake`, and `perl` are installed. First-time compilation of `openssl-src` and `whisper-rs-sys` can take several minutes.
+  - Ensure `xcode-select --install`, `cmake`, and `perl` are installed. First-time compilation of `openssl-src` and `whisper-rs-sys` takes several minutes.
+- **Transcript lagging ("Falling behind real time"):**
+  - Ensure no heavy GPU/CPU tasks are competing with Metal, or set a specific **Language** in **Settings** instead of auto-detect. Vinxa Live automatically merges partial windows rather than queuing stale audio.
 - **Resetting local app data & encryption key:**
-  - Delete the database directory: `rm -rf "$HOME/Library/Application Support/com.shaikniyaz.vinxa-live"`
+  - Delete the app data directory: `rm -rf "$HOME/Library/Application Support/com.shaikniyaz.vinxa-live"`
   - If needed, remove the Keychain item `com.shaikniyaz.vinxa-live` (`sqlcipher-db-key`) in **Keychain Access**.

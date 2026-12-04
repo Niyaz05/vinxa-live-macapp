@@ -1,7 +1,7 @@
+import { formatBytes } from "../hooks/useTranscript";
 import type {
   AppSettings,
   AudioDeviceInfo,
-  ModelSize,
   ModelStatus,
 } from "../types/transcript";
 
@@ -11,7 +11,8 @@ interface SettingsViewProps {
   modelStatus: ModelStatus | null;
   devices: AudioDeviceInfo[];
   onRefreshDevices: () => void;
-  onRefreshModel: (size: ModelSize) => void;
+  onRefreshModel: () => void;
+  onChooseModelFile: () => void;
 }
 
 const LANGUAGE_OPTIONS = [
@@ -32,10 +33,19 @@ export function SettingsView({
   devices,
   onRefreshDevices,
   onRefreshModel,
+  onChooseModelFile,
 }: SettingsViewProps) {
-  function handleModelChange(modelSize: ModelSize) {
-    onChange({ ...settings, modelSize });
-    onRefreshModel(modelSize);
+  function chipTone(status: string | undefined): string {
+    if (status === "ready") return "ok";
+    if (status === "loading") return "warn";
+    return "danger";
+  }
+
+  function chipLabel(status: string | undefined): string {
+    if (status === "ready") return "Ready";
+    if (status === "loading") return "Loading...";
+    if (status === "error") return "Error";
+    return "Missing";
   }
 
   return (
@@ -44,67 +54,66 @@ export function SettingsView({
         <div>
           <h1 className="view-title">Settings</h1>
           <p className="view-subtitle">
-            Configure local Whisper model, language, and microphone input
+            Configure your local Whisper model file, language, and microphone
           </p>
         </div>
       </header>
 
       <div className="settings-grid">
         <section className="settings-card">
-          <h2 className="settings-card-title">Whisper Model</h2>
+          <div className="model-status-row">
+            <h2 className="settings-card-title">Whisper Model File</h2>
+            {modelStatus && (
+              <span className={`status-chip ${chipTone(modelStatus.status)}`}>
+                {chipLabel(modelStatus.status)}
+              </span>
+            )}
+          </div>
           <p className="settings-desc">
-            Runs 100% locally via whisper.cpp (Metal accelerated on Apple
-            Silicon).
+            Uses your existing local Whisper model (Metal accelerated on Apple
+            Silicon). Resolution order: <code>VINXA_WHISPER_MODEL_PATH</code>,
+            saved path below, then common local directories.
           </p>
-
-          <label className="field-label">
-            <span>Model size</span>
-            <select
-              className="select-input"
-              value={settings.modelSize}
-              onChange={(e) => handleModelChange(e.target.value as ModelSize)}
-            >
-              <option value="base">Base (ggml-base.bin · Fast, ~142 MB)</option>
-              <option value="small">
-                Small (ggml-small.bin · Higher accuracy, ~466 MB)
-              </option>
-            </select>
-          </label>
 
           {modelStatus && (
             <div className="model-status-box">
-              <div className="model-status-row">
-                <span
-                  className={`status-chip ${modelStatus.available ? "ok" : "danger"}`}
-                >
-                  {modelStatus.available ? "Installed" : "Missing"}
-                </span>
-                <button
-                  type="button"
-                  className="btn-ghost small"
-                  onClick={() => onRefreshModel(settings.modelSize)}
-                >
-                  Recheck
-                </button>
-              </div>
-              <p className="path-note">Path: {modelStatus.path}</p>
-              {!modelStatus.available && (
-                <div>
-                  <p className="muted-note">Run in terminal to download:</p>
-                  <code className="command-code">
-                    {modelStatus.download_command}
-                  </code>
-                </div>
+              <p className="path-note">
+                <strong>Path:</strong>{" "}
+                {modelStatus.path ?? "No large-v3-turbo model found"}
+              </p>
+              <p className="path-note">
+                <strong>Size:</strong> {formatBytes(modelStatus.file_size_bytes)}
+                {modelStatus.format ? ` · Format: ${modelStatus.format}` : ""}
+              </p>
+              {modelStatus.message && (
+                <p className="muted-note">{modelStatus.message}</p>
               )}
             </div>
           )}
+
+          <div className="toolbar-actions">
+            <button
+              type="button"
+              className="btn-primary small-btn"
+              onClick={onChooseModelFile}
+            >
+              Choose model file...
+            </button>
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={onRefreshModel}
+            >
+              Recheck
+            </button>
+          </div>
         </section>
 
         <section className="settings-card">
           <h2 className="settings-card-title">Language</h2>
           <p className="settings-desc">
-            Auto-detect works across multilingual calls and populates the
-            language badge on each segment.
+            Runs Whisper transcribe task (not translate). Auto-detect works
+            across English, Hindi, Spanish, and more.
           </p>
 
           <label className="field-label">

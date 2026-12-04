@@ -11,6 +11,7 @@ interface LiveViewProps {
   segments: TranscriptSegment[];
   partial: TranscriptSegment | null;
   audioLevel: number;
+  fallingBehind: boolean;
   status: TranscriptionStatusPayload;
   mockActive: boolean;
   modelStatus: ModelStatus | null;
@@ -18,6 +19,7 @@ interface LiveViewProps {
   selectedDevice: string;
   onSelectDevice: (name: string) => void;
   onRefreshDevices: () => void;
+  onChooseModelFile: () => void;
   onStart: () => void;
   onStop: () => void;
   onStartMock: () => void;
@@ -29,6 +31,7 @@ export function LiveView({
   segments,
   partial,
   audioLevel,
+  fallingBehind,
   status,
   mockActive,
   modelStatus,
@@ -36,6 +39,7 @@ export function LiveView({
   selectedDevice,
   onSelectDevice,
   onRefreshDevices,
+  onChooseModelFile,
   onStart,
   onStop,
   onStartMock,
@@ -43,8 +47,12 @@ export function LiveView({
   errorMsg,
 }: LiveViewProps) {
   const isListening = status.state === "listening";
-  const isLoading = status.state === "loading";
+  const isLoading =
+    status.state === "loading" || modelStatus?.status === "loading";
   const isActive = isListening || isLoading || mockActive;
+  const modelMissingOrError =
+    modelStatus !== null &&
+    (modelStatus.status === "missing" || modelStatus.status === "error");
 
   const [elapsedSec, setElapsedSec] = useState(0);
   const [autoScroll, setAutoScroll] = useState(true);
@@ -88,25 +96,25 @@ export function LiveView({
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
-      // Clipboard may be unavailable in restricted contexts
+      // Clipboard unavailable
     }
   }
 
   function getStatusChip(): { label: string; tone: string } {
-    if (status.state === "loading") {
-      return { label: "Loading model...", tone: "warn" };
-    }
-    if (status.state === "listening" || mockActive) {
+    if (isListening || mockActive) {
       return { label: "Listening", tone: "live" };
     }
-    if (status.state === "error") {
-      return { label: "Error", tone: "danger" };
+    if (isLoading) {
+      return { label: "Loading model...", tone: "warn" };
     }
-    if (modelStatus && !modelStatus.available) {
-      return { label: `Model missing (${modelStatus.model_size})`, tone: "danger" };
+    if (modelStatus?.status === "error" || status.state === "error") {
+      return { label: "Model error", tone: "danger" };
     }
-    if (modelStatus?.available) {
-      return { label: `Model ready (${modelStatus.model_size})`, tone: "ok" };
+    if (modelStatus?.status === "missing") {
+      return { label: "Model missing", tone: "danger" };
+    }
+    if (modelStatus?.status === "ready") {
+      return { label: "Model ready", tone: "ok" };
     }
     return { label: "Checking model...", tone: "neutral" };
   }
@@ -120,7 +128,7 @@ export function LiveView({
         <div>
           <h1 className="view-title">Live Transcription</h1>
           <p className="view-subtitle">
-            Local Whisper speech-to-text · Toggle floating overlay with{" "}
+            Local Whisper large-v3-turbo · Toggle floating overlay with{" "}
             <kbd>⌥⌘R</kbd>
           </p>
         </div>
@@ -130,13 +138,32 @@ export function LiveView({
         </span>
       </header>
 
-      {modelStatus && !modelStatus.available && (
-        <div className="alert-banner danger" role="alert">
+      {modelMissingOrError && modelStatus && (
+        <div className="alert-banner danger row-between" role="alert">
           <div>
-            <strong>Whisper model not found</strong> ({modelStatus.file_name}).
-            Download it once from the project root before starting:
+            <strong>
+              {modelStatus.status === "missing"
+                ? "Whisper large-v3-turbo model not found."
+                : "Could not load Whisper model."}
+            </strong>{" "}
+            <span>
+              {modelStatus.message ??
+                "Select your local ggml-large-v3-turbo.bin file or set VINXA_WHISPER_MODEL_PATH."}
+            </span>
           </div>
-          <code className="command-code">{modelStatus.download_command}</code>
+          <button
+            type="button"
+            className="btn-ghost"
+            onClick={onChooseModelFile}
+          >
+            Choose model file...
+          </button>
+        </div>
+      )}
+
+      {fallingBehind && isListening && (
+        <div className="alert-banner warn" role="status">
+          Falling behind real time — merging audio windows to keep up.
         </div>
       )}
 
@@ -148,15 +175,15 @@ export function LiveView({
 
       <section className="controls-bar" aria-label="Recording controls">
         <div className="primary-controls">
-          {!isActive ? (
+          {!isListening && !mockActive ? (
             <button
               type="button"
               className="btn-primary record-btn"
               onClick={onStart}
-              disabled={modelStatus !== null && !modelStatus.available}
+              disabled={modelMissingOrError || isLoading}
             >
               <span className="record-dot" aria-hidden="true" />
-              Start
+              {isLoading ? "Loading model..." : "Start"}
             </button>
           ) : (
             <button
@@ -166,7 +193,7 @@ export function LiveView({
               disabled={mockActive}
             >
               <span className="record-dot pulsing" aria-hidden="true" />
-              {isLoading ? "Loading..." : "Stop"}
+              Stop
             </button>
           )}
 
@@ -184,10 +211,7 @@ export function LiveView({
               aria-valuemax={100}
               aria-valuenow={meterPct}
             >
-              <div
-                className="meter-fill"
-                style={{ width: `${meterPct}%` }}
-              />
+              <div className="meter-fill" style={{ width: `${meterPct}%` }} />
             </div>
           </div>
         </div>
@@ -270,7 +294,7 @@ export function LiveView({
                 <p className="empty-headline">Press Start and speak</p>
                 <p className="empty-hint">
                   Audio is captured from your microphone and transcribed
-                  locally on your Mac with Whisper.
+                  locally on your Mac with Whisper large-v3-turbo.
                 </p>
               </div>
             ) : (

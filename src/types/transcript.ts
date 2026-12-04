@@ -19,12 +19,15 @@ export interface AudioDeviceInfo {
   is_default: boolean;
 }
 
+export type ModelStateName = "missing" | "loading" | "ready" | "error";
+
 export interface ModelStatus {
-  model_size: "base" | "small" | string;
-  file_name: string;
+  status: ModelStateName;
   available: boolean;
-  path: string;
-  download_command: string;
+  path: string | null;
+  file_size_bytes: number | null;
+  format: string | null;
+  message: string | null;
 }
 
 export type TranscriptionStateName = "idle" | "loading" | "listening" | "error";
@@ -34,10 +37,7 @@ export interface TranscriptionStatusPayload {
   message: string | null;
 }
 
-export type ModelSize = "base" | "small";
-
 export interface AppSettings {
-  modelSize: ModelSize;
   language: string;
   deviceName: string;
 }

@@ -282,10 +282,33 @@ kbd {
   flex-shrink: 0;
 }
 
+.alert-banner.row-between {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
 .alert-banner.danger {
   background-color: var(--danger-bg);
   border: 1px solid rgba(239, 68, 68, 0.35);
   color: var(--text-primary);
+}
+
+.alert-banner.warn {
+  background-color: var(--warn-bg);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: var(--text-primary);
+}
+
+.small-btn {
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: none;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
 }
 
 .command-code {

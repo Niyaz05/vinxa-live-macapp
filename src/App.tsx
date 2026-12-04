@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
 import { useTranscript } from "./hooks/useTranscript";
 import { LiveView } from "./components/LiveView";
 import { LibraryView } from "./components/LibraryView";
@@ -7,7 +8,6 @@ import { SettingsView } from "./components/SettingsView";
 import type {
   AppSettings,
   AudioDeviceInfo,
-  ModelSize,
   ModelStatus,
 } from "./types/transcript";
 import "./App.css";
@@ -22,7 +22,6 @@ function loadInitialSettings(): AppSettings {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<AppSettings>;
       return {
-        modelSize: parsed.modelSize === "small" ? "small" : "base",
         language: typeof parsed.language === "string" ? parsed.language : "auto",
         deviceName:
           typeof parsed.deviceName === "string" ? parsed.deviceName : "",
@@ -32,7 +31,6 @@ function loadInitialSettings(): AppSettings {
     // Ignore invalid storage
   }
   return {
-    modelSize: "base",
     language: "auto",
     deviceName: "",
   };
@@ -42,19 +40,24 @@ function App() {
   const [activeTab, setActiveTab] = useState<NavTab>("live");
   const [settings, setSettings] = useState<AppSettings>(loadInitialSettings);
   const [devices, setDevices] = useState<AudioDeviceInfo[]>([]);
-  const [modelStatus, setModelStatus] = useState<ModelStatus | null>(null);
+  const [polledModelStatus, setPolledModelStatus] =
+    useState<ModelStatus | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const {
     segments,
     partial,
     audioLevel,
+    fallingBehind,
     status,
+    liveModelStatus,
     mockActive,
     setMockActive,
     setStatus,
     clear,
   } = useTranscript();
+
+  const modelStatus = liveModelStatus ?? polledModelStatus;
 
   const refreshDevices = useCallback(async () => {
     try {
@@ -65,12 +68,10 @@ function App() {
     }
   }, []);
 
-  const refreshModelStatus = useCallback(async (size: ModelSize) => {
+  const refreshModelStatus = useCallback(async () => {
     try {
-      const info = await invoke<ModelStatus>("get_model_status", {
-        modelSize: size,
-      });
-      setModelStatus(info);
+      const info = await invoke<ModelStatus>("get_model_status");
+      setPolledModelStatus(info);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     }
@@ -78,8 +79,8 @@ function App() {
 
   useEffect(() => {
     refreshDevices();
-    refreshModelStatus(settings.modelSize);
-  }, [refreshDevices, refreshModelStatus, settings.modelSize]);
+    refreshModelStatus();
+  }, [refreshDevices, refreshModelStatus]);
 
   useEffect(() => {
     try {
@@ -95,14 +96,36 @@ function App() {
     }
   }, [status]);
 
+  async function handleChooseModelFile() {
+    setErrorMsg(null);
+    try {
+      const selected = await open({
+        multiple: false,
+        title: "Choose Whisper GGML/GGUF Model File",
+        filters: [
+          {
+            name: "Whisper Models",
+            extensions: ["bin", "gguf"],
+          },
+        ],
+      });
+      if (typeof selected === "string" && selected.trim()) {
+        const next = await invoke<ModelStatus>("set_model_path", {
+          path: selected,
+        });
+        setPolledModelStatus(next);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   async function handleStart() {
     setErrorMsg(null);
     clear();
-    setStatus({ state: "loading", message: "Starting Whisper..." });
     try {
       await invoke<number>("start_transcription", {
         deviceName: settings.deviceName || null,
-        modelSize: settings.modelSize,
         language: settings.language === "auto" ? null : settings.language,
       });
     } catch (err) {
@@ -187,6 +210,7 @@ function App() {
             segments={segments}
             partial={partial}
             audioLevel={audioLevel}
+            fallingBehind={fallingBehind}
             status={status}
             mockActive={mockActive}
             modelStatus={modelStatus}
@@ -196,6 +220,7 @@ function App() {
               setSettings((prev) => ({ ...prev, deviceName }))
             }
             onRefreshDevices={refreshDevices}
+            onChooseModelFile={handleChooseModelFile}
             onStart={handleStart}
             onStop={handleStop}
             onStartMock={handleStartMock}
@@ -214,6 +239,7 @@ function App() {
             devices={devices}
             onRefreshDevices={refreshDevices}
             onRefreshModel={refreshModelStatus}
+            onChooseModelFile={handleChooseModelFile}
           />
         )}
       </main>
