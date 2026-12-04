@@ -284,22 +284,53 @@ Whisper Inference Thread (background, large-v3-turbo + Metal on Apple Silicon)
 ### Tauri Commands & Events
 
 **Commands (`src-tauri/src/commands.rs`):**
-- `start_transcription(device_name?, language?)` — waits if model is still loading, opens mic stream, creates DB session, spawns worker.
+- `start_transcription(device_name?, remote_device_name?, remote_label?, language?)` — waits if model is still loading, opens mic (+ optional Remote loopback stream), creates DB session, spawns worker.
+- `pause_transcription()` / `resume_transcription()` — pauses/resumes capture without closing the session (drops incoming audio while paused and freezes the elapsed timer).
 - `stop_transcription()` — drains trailing audio, joins worker threads, finishes DB session duration.
-- `list_audio_devices()` — enumerates macOS microphone input devices.
-- `get_model_status()` — returns `{ status, available, path, file_size_bytes, format, message }`.
-- `set_model_path(path)` — validates model format, saves path in app settings, and triggers background load + warm-up.
+- `get_transcription_state()` / `set_capture_preferences(...)` — reads unified state machine (`idle` / `loading` / `listening` / `paused` / `stopping`) and syncs device/language settings for global hotkeys.
+- `hide_overlay()` — hides the floating overlay window without destroying it.
+- `relabel_segment(session_id, start_ms, end_ms, text, new_speaker)` — toggles a segment's speaker label (`Me` / `Remote`) in SQLCipher + FTS5 and syncs UI views.
+- `list_audio_devices()` — enumerates macOS audio input devices.
+- `get_model_status()` / `set_model_path(path)` — resolves, validates, and background-loads the local `large-v3-turbo` model.
+- `get_shortcut_statuses()` / `update_shortcut(id, shortcut)` / `reset_shortcuts()` — manages global hotkeys (`⌥⌘R`, `⌥⌘S`, `⌥⌘P`, `⌥⌘X`).
 - `start_mock_capture()` — fallback demo command emitting 5 alternating mock segments.
 - `list_sessions()`, `load_segments(session_id)`, `search_transcripts(query)`, `delete_session(session_id)` — encrypted session library operations.
 
 **Events:**
+- `transcription-state` (`{ state, session_id, elapsed_ms, has_remote, message }`)
 - `transcript-partial` (`TranscriptSegment`)
 - `transcript-segment` (`TranscriptSegment`)
+- `segment-relabeled` (`{ session_id, start_ms, end_ms, text, speaker }`)
 - `audio-level` (`number` `0.0..1.0`)
 - `falling-behind` (`boolean`)
 - `model-status` (`ModelStatus`)
-- `transcription-status` (`{ state, message }`)
 - `mock-capture-finished` (`()`)
+
+---
+
+## Capturing Both Sides of a Call
+
+By default, Vinxa Live captures only your **Microphone** and tags those segments as **Me**. If your laptop speakers play meeting audio aloud, the microphone will re-capture that audio and label it **Me** as well.
+
+1. **Use Headphones (Quickest):** Wearing headphones prevents speaker output from leaking into your microphone while you use Vinxa Live for your own voice, or while clicking any segment's speaker badge to relabel it manually.
+2. **Capture Remote Audio Today with BlackHole 2ch (Stopgap):**
+   - Install BlackHole 2ch:
+     ```bash
+     brew install blackhole-2ch
+     ```
+   - Open macOS **Audio MIDI Setup** (`Applications → Utilities → Audio MIDI Setup`).
+   - Click **`+` → Create Multi-Output Device**, and check both your **headphones/speakers** (so you can still hear the call) and **BlackHole 2ch**.
+   - In **System Settings → Sound → Output** (or your meeting app's speaker setting), select the **Multi-Output Device**.
+   - In Vinxa Live **Settings → Audio Sources**, set **Remote source** to **BlackHole 2ch**.
+   - Remote audio is now captured as its own stream and tagged **Remote** (configurable), serialized through the same Whisper model with mic-bleed suppression enabled.
+3. **Upcoming ScreenCaptureKit Support:** ScreenCaptureKit system-audio capture (owned by a teammate, plugging into `SystemAudioSource` in `src-tauri/src/audio/system.rs`) will capture meeting app audio directly and replace the BlackHole setup step.
+
+---
+
+## Future Work
+
+- **Participant Consent (`CONSENT`):** When using Vinxa Live, you know you are recording, but the other people in the meeting should also be notified and give consent that they are being recorded (for example via pre-call consent prompts, automated meeting disclosures, or consent tracking).
+- **Cloud Persistence Storage:** Optional encrypted cloud storage and sync for recorded audio/transcript sessions in addition to the local SQLCipher database.
 
 ---
 
