@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   ModelStatus,
+  SegmentRelabeledEvent,
   TranscriptSegment,
   TranscriptionStateEvent,
 } from "../types/transcript";
@@ -31,6 +32,7 @@ export function useTranscript() {
     state: "idle",
     session_id: null,
     elapsed_ms: 0,
+    has_remote: false,
     message: null,
   });
   const [elapsedMs, setElapsedMs] = useState<number>(0);
@@ -62,7 +64,24 @@ export function useTranscript() {
       listen<TranscriptSegment>("transcript-segment", (event) => {
         if (!isMounted) return;
         setPartial(null);
-        setSegments((prev) => [...prev, event.payload]);
+        setSegments((prev) => {
+          const next = [...prev, event.payload];
+          next.sort((a, b) => a.start_ms - b.start_ms);
+          return next;
+        });
+      }),
+      listen<SegmentRelabeledEvent>("segment-relabeled", (event) => {
+        if (!isMounted) return;
+        const p = event.payload;
+        setSegments((prev) =>
+          prev.map((seg) =>
+            seg.start_ms === p.start_ms &&
+            seg.end_ms === p.end_ms &&
+            seg.text === p.text
+              ? { ...seg, speaker: p.speaker }
+              : seg,
+          ),
+        );
       }),
       listen<number>("audio-level", (event) => {
         if (!isMounted) return;
@@ -90,12 +109,13 @@ export function useTranscript() {
       listen("mock-capture-finished", () => {
         if (!isMounted) return;
         setMockActive(false);
-        setStateEvent({
+        setStateEvent((prev) => ({
+          ...prev,
           state: "idle",
           session_id: null,
           elapsed_ms: 0,
           message: null,
-        });
+        }));
       }),
     ]).then((fns) => {
       if (isMounted) {
@@ -111,7 +131,6 @@ export function useTranscript() {
     };
   }, []);
 
-  // Live timer ticks only while listening (or mock demo); freezes while paused.
   useEffect(() => {
     if (stateEvent.state !== "listening" && !mockActive) {
       return;
@@ -123,6 +142,21 @@ export function useTranscript() {
     }, 250);
     return () => window.clearInterval(id);
   }, [stateEvent.state, stateEvent.elapsed_ms, mockActive]);
+
+  const relabelLocal = useCallback(
+    (seg: TranscriptSegment, newSpeaker: string) => {
+      setSegments((prev) =>
+        prev.map((item) =>
+          item.start_ms === seg.start_ms &&
+          item.end_ms === seg.end_ms &&
+          item.text === seg.text
+            ? { ...item, speaker: newSpeaker }
+            : item,
+        ),
+      );
+    },
+    [],
+  );
 
   const clear = useCallback(() => {
     setSegments([]);
@@ -140,6 +174,7 @@ export function useTranscript() {
     mockActive,
     setMockActive,
     setStateEvent,
+    relabelLocal,
     clear,
   };
 }

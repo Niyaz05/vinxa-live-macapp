@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { formatMs, useTranscript } from "../hooks/useTranscript";
-import type { ShortcutStatus } from "../types/transcript";
+import type { ShortcutStatus, TranscriptSegment } from "../types/transcript";
 import "./Overlay.css";
 
 function Overlay() {
-  const { segments, partial, stateEvent } = useTranscript();
+  const { segments, partial, stateEvent, relabelLocal } = useTranscript();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [autoScroll, setAutoScroll] = useState(true);
   const [shortcuts, setShortcuts] = useState<ShortcutStatus[]>([]);
+  const [micBannerDismissed, setMicBannerDismissed] = useState(false);
 
   const handleClose = useCallback(async () => {
     try {
@@ -59,6 +60,25 @@ function Overlay() {
 
   function stopDragPropagation(e: React.MouseEvent) {
     e.stopPropagation();
+  }
+
+  async function handleToggleSpeaker(seg: TranscriptSegment) {
+    const nextSpeaker = seg.speaker === "Me" ? "Remote" : "Me";
+    if (stateEvent.session_id !== null) {
+      try {
+        await invoke("relabel_segment", {
+          sessionId: stateEvent.session_id,
+          startMs: seg.start_ms,
+          endMs: seg.end_ms,
+          text: seg.text,
+          newSpeaker: nextSpeaker,
+        });
+        return;
+      } catch (err) {
+        console.error("Failed to relabel segment:", err);
+      }
+    }
+    relabelLocal(seg, nextSpeaker);
   }
 
   return (
@@ -128,6 +148,23 @@ function Overlay() {
         </div>
       </header>
 
+      {!stateEvent.has_remote && !micBannerDismissed && (
+        <div className="overlay-mic-banner" role="status">
+          <span>
+            Mic only: speaker audio may be labelled as Me. Use headphones or set
+            a Remote source in Settings.
+          </span>
+          <button
+            type="button"
+            className="overlay-banner-dismiss"
+            onClick={() => setMicBannerDismissed(true)}
+            aria-label="Dismiss mic-only warning"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
       <div
         className="overlay-transcript"
         ref={scrollRef}
@@ -149,14 +186,17 @@ function Overlay() {
               return (
                 <div
                   key={`${segment.start_ms}-${index}`}
-                  className="overlay-segment"
+                  className={`overlay-segment ${isMe ? "align-me" : "align-remote"}`}
                 >
                   <div className="overlay-meta">
-                    <span
-                      className={`overlay-speaker ${isMe ? "me" : "other"}`}
+                    <button
+                      type="button"
+                      className={`overlay-speaker-btn ${isMe ? "me" : "other"}`}
+                      onClick={() => void handleToggleSpeaker(segment)}
+                      title="Click to toggle speaker (Me / Remote)"
                     >
                       {segment.speaker}
-                    </span>
+                    </button>
                     <span className="overlay-time">
                       {formatMs(segment.start_ms)}
                     </span>
@@ -172,9 +212,15 @@ function Overlay() {
             })}
 
             {partial && (
-              <div className="overlay-segment partial">
+              <div
+                className={`overlay-segment partial ${partial.speaker === "Me" ? "align-me" : "align-remote"}`}
+              >
                 <div className="overlay-meta">
-                  <span className="overlay-speaker me">{partial.speaker}</span>
+                  <span
+                    className={`overlay-speaker ${partial.speaker === "Me" ? "me" : "other"}`}
+                  >
+                    {partial.speaker}
+                  </span>
                   <span className="overlay-time">
                     {formatMs(partial.start_ms)}
                   </span>

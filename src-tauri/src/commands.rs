@@ -6,7 +6,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::audio::{list_input_devices, AudioDeviceInfo, AudioSource, MicSource};
+use crate::audio::{
+    list_input_devices, AudioDeviceInfo, AudioSource, MicSource, SourceKind, TaggedAudioChunk,
+};
 use crate::models::{Session, TranscriptSegment};
 use crate::shortcuts::{ShortcutManager, ShortcutStatus};
 use crate::storage::{SqliteStorage, Storage};
@@ -43,7 +45,17 @@ pub struct TranscriptionStateEvent {
     pub state: String,
     pub session_id: Option<i64>,
     pub elapsed_ms: u64,
+    pub has_remote: bool,
     pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SegmentRelabeledEvent {
+    pub session_id: i64,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub text: String,
+    pub speaker: String,
 }
 
 struct ActiveWorker {
@@ -60,6 +72,8 @@ struct StateInner {
     worker: Option<ActiveWorker>,
     last_message: Option<String>,
     pref_device_name: Option<String>,
+    pref_remote_device_name: Option<String>,
+    pref_remote_label: String,
     pref_language: Option<String>,
 }
 
@@ -77,6 +91,8 @@ impl TranscriptionState {
                 worker: None,
                 last_message: None,
                 pref_device_name: None,
+                pref_remote_device_name: None,
+                pref_remote_label: "Remote".to_string(),
                 pref_language: None,
             }),
         }
@@ -92,6 +108,7 @@ impl TranscriptionState {
             state: guard.phase.as_str().to_string(),
             session_id: guard.worker.as_ref().map(|w| w.session_id),
             elapsed_ms: guard.accumulated_ms + running_ms,
+            has_remote: guard.pref_remote_device_name.is_some(),
             message: guard.last_message.clone(),
         }
     }
@@ -164,14 +181,24 @@ pub fn get_transcription_state(
 
 #[tauri::command]
 pub fn set_capture_preferences(
+    app: AppHandle,
     transcription: State<'_, Arc<TranscriptionState>>,
     device_name: Option<String>,
+    remote_device_name: Option<String>,
+    remote_label: Option<String>,
     language: Option<String>,
 ) {
     if let Ok(mut guard) = transcription.inner.lock() {
         guard.pref_device_name = device_name.filter(|s| !s.trim().is_empty());
+        guard.pref_remote_device_name = remote_device_name.filter(|s| !s.trim().is_empty());
+        if let Some(label) = remote_label.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            guard.pref_remote_label = label;
+        } else if guard.pref_remote_label.is_empty() {
+            guard.pref_remote_label = "Remote".to_string();
+        }
         guard.pref_language = language.filter(|s| !s.trim().is_empty() && s != "auto");
     }
+    emit_transcription_state(&app, &transcription);
 }
 
 #[tauri::command]
@@ -226,13 +253,15 @@ pub fn reset_shortcuts(
 pub async fn do_start_transcription(
     app: AppHandle,
     device_name: Option<String>,
+    remote_device_name: Option<String>,
+    remote_label: Option<String>,
     language: Option<String>,
 ) -> Result<i64, String> {
     let transcription = app.state::<Arc<TranscriptionState>>().inner().clone();
     let model_manager = app.state::<Arc<ModelManager>>().inner().clone();
     let db = app.state::<DbState>();
 
-    let (eff_device, eff_language) = {
+    let (eff_device, eff_remote_device, eff_remote_label, eff_language) = {
         let mut guard = transcription
             .inner
             .lock()
@@ -243,6 +272,15 @@ pub async fn do_start_transcription(
         }
         if let Some(d) = device_name {
             guard.pref_device_name = if d.trim().is_empty() { None } else { Some(d) };
+        }
+        if let Some(rd) = remote_device_name {
+            guard.pref_remote_device_name = if rd.trim().is_empty() { None } else { Some(rd) };
+        }
+        if let Some(rl) = remote_label {
+            let trimmed = rl.trim();
+            if !trimmed.is_empty() {
+                guard.pref_remote_label = trimmed.to_string();
+            }
         }
         if let Some(l) = language {
             guard.pref_language = if l.trim().is_empty() || l == "auto" {
@@ -255,7 +293,12 @@ pub async fn do_start_transcription(
         guard.accumulated_ms = 0;
         guard.active_since = None;
         guard.last_message = Some("Preparing Whisper model...".to_string());
-        (guard.pref_device_name.clone(), guard.pref_language.clone())
+        (
+            guard.pref_device_name.clone(),
+            guard.pref_remote_device_name.clone(),
+            guard.pref_remote_label.clone(),
+            guard.pref_language.clone(),
+        )
     };
 
     emit_transcription_state(&app, &transcription);
@@ -293,11 +336,29 @@ pub async fn do_start_transcription(
         }
     };
 
-    let (tx, rx) = mpsc::sync_channel::<Vec<f32>>(128);
-    let mut mic = MicSource::new(eff_device);
-    if let Err(err) = mic.start(tx) {
+    let (tx, rx) = mpsc::sync_channel::<TaggedAudioChunk>(256);
+    let mut sources: Vec<Box<dyn AudioSource>> = Vec::new();
+
+    let mut mic = MicSource::new(eff_device, SourceKind::Mic, "Me");
+    if let Err(err) = mic.start(tx.clone()) {
         reset_idle_with_error(err.clone());
         return Err(err);
+    }
+    sources.push(Box::new(mic));
+
+    let has_remote = eff_remote_device.is_some();
+    if let Some(remote_dev) = eff_remote_device {
+        let mut remote = MicSource::new(Some(remote_dev), SourceKind::Remote, eff_remote_label);
+        if let Err(err) = remote.start(tx) {
+            for s in &mut sources {
+                let _ = s.stop();
+            }
+            reset_idle_with_error(err.clone());
+            return Err(err);
+        }
+        sources.push(Box::new(remote));
+    } else {
+        drop(tx);
     }
 
     let started_unix = unix_now_secs();
@@ -305,7 +366,9 @@ pub async fn do_start_transcription(
     let session_id = match with_db(&db, |s| s.save_session(&title, started_unix)) {
         Ok(id) => id,
         Err(err) => {
-            let _ = mic.stop();
+            for s in &mut sources {
+                let _ = s.stop();
+            }
             reset_idle_with_error(err.clone());
             return Err(err);
         }
@@ -319,7 +382,8 @@ pub async fn do_start_transcription(
         app: app.clone(),
         ctx,
         rx,
-        source: Box::new(mic),
+        sources,
+        has_remote,
         session_id,
         language: eff_language,
         stop_flag: Arc::clone(&stop_flag),
@@ -471,9 +535,18 @@ pub async fn do_stop_transcription(app: AppHandle) -> Result<(), String> {
 pub async fn start_transcription(
     app: AppHandle,
     device_name: Option<String>,
+    remote_device_name: Option<String>,
+    remote_label: Option<String>,
     language: Option<String>,
 ) -> Result<i64, String> {
-    do_start_transcription(app, device_name, language).await
+    do_start_transcription(
+        app,
+        device_name,
+        remote_device_name,
+        remote_label,
+        language,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -512,6 +585,36 @@ pub fn search_transcripts(db: State<'_, DbState>, query: String) -> Result<Vec<S
 #[tauri::command]
 pub fn delete_session(db: State<'_, DbState>, session_id: i64) -> Result<(), String> {
     with_db(&db, |s| s.delete_session(session_id))
+}
+
+#[tauri::command]
+pub fn relabel_segment(
+    app: AppHandle,
+    db: State<'_, DbState>,
+    session_id: i64,
+    start_ms: i64,
+    end_ms: i64,
+    text: String,
+    new_speaker: String,
+) -> Result<(), String> {
+    let trimmed = new_speaker.trim();
+    if trimmed.is_empty() {
+        return Err("Speaker label cannot be empty.".to_string());
+    }
+    with_db(&db, |s| {
+        s.relabel_segment(session_id, start_ms, end_ms, &text, trimmed)
+    })?;
+    let _ = app.emit(
+        "segment-relabeled",
+        SegmentRelabeledEvent {
+            session_id,
+            start_ms,
+            end_ms,
+            text,
+            speaker: trimmed.to_string(),
+        },
+    );
+    Ok(())
 }
 
 const MOCK_CONVERSATION: [(&str, &str); 5] = [

@@ -10,10 +10,10 @@ use std::sync::{Arc, Mutex};
 use commands::{
     delete_session, do_start_transcription, do_stop_transcription, do_toggle_pause,
     get_model_status, get_shortcut_statuses, get_transcription_state, hide_overlay,
-    list_audio_devices, list_sessions, load_segments, pause_transcription, reset_shortcuts,
-    resume_transcription, search_transcripts, set_capture_preferences, set_model_path,
-    start_mock_capture, start_transcription, stop_transcription, update_shortcut, DbState,
-    TranscriptionState,
+    list_audio_devices, list_sessions, load_segments, pause_transcription, relabel_segment,
+    reset_shortcuts, resume_transcription, search_transcripts, set_capture_preferences,
+    set_model_path, start_mock_capture, start_transcription, stop_transcription, update_shortcut,
+    DbState, TranscriptionState,
 };
 use shortcuts::{
     ShortcutManager, ACTION_START, ACTION_STOP, ACTION_TOGGLE_OVERLAY, ACTION_TOGGLE_PAUSE,
@@ -76,7 +76,8 @@ pub fn run() {
                         ACTION_START => {
                             let handle = app.clone();
                             tauri::async_runtime::spawn(async move {
-                                let _ = do_start_transcription(handle, None, None).await;
+                                let _ =
+                                    do_start_transcription(handle, None, None, None, None).await;
                             });
                         }
                         ACTION_TOGGLE_PAUSE => {
@@ -136,7 +137,8 @@ pub fn run() {
             list_sessions,
             load_segments,
             search_transcripts,
-            delete_session
+            delete_session,
+            relabel_segment
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

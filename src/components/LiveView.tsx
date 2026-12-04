@@ -20,6 +20,8 @@ interface LiveViewProps {
   shortcuts: ShortcutStatus[];
   devices: AudioDeviceInfo[];
   selectedDevice: string;
+  hasRemoteSource: boolean;
+  remoteLabel: string;
   onSelectDevice: (name: string) => void;
   onRefreshDevices: () => void;
   onChooseModelFile: () => void;
@@ -28,6 +30,7 @@ interface LiveViewProps {
   onResume: () => void;
   onStop: () => void;
   onStartMock: () => void;
+  onRelabelSegment: (seg: TranscriptSegment, newSpeaker: string) => void;
   onClear: () => void;
   errorMsg: string | null;
 }
@@ -44,6 +47,8 @@ export function LiveView({
   shortcuts,
   devices,
   selectedDevice,
+  hasRemoteSource,
+  remoteLabel,
   onSelectDevice,
   onRefreshDevices,
   onChooseModelFile,
@@ -52,6 +57,7 @@ export function LiveView({
   onResume,
   onStop,
   onStartMock,
+  onRelabelSegment,
   onClear,
   errorMsg,
 }: LiveViewProps) {
@@ -69,6 +75,7 @@ export function LiveView({
 
   const [autoScroll, setAutoScroll] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [micBannerDismissed, setMicBannerDismissed] = useState(false);
   const feedRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -130,6 +137,12 @@ export function LiveView({
     return { label: "Checking model...", tone: "neutral" };
   }
 
+  function toggleSpeaker(seg: TranscriptSegment) {
+    const targetRemote = remoteLabel.trim() || "Remote";
+    const nextSpeaker = seg.speaker === "Me" ? targetRemote : "Me";
+    onRelabelSegment(seg, nextSpeaker);
+  }
+
   const chip = getStatusChip();
   const meterPct = Math.round(Math.min(1, Math.max(0, audioLevel)) * 100);
   const startKey = shortcutDisplay("start_transcription", "⌥⌘S");
@@ -172,6 +185,23 @@ export function LiveView({
             onClick={onChooseModelFile}
           >
             Choose model file...
+          </button>
+        </div>
+      )}
+
+      {!hasRemoteSource && !micBannerDismissed && (
+        <div className="alert-banner info row-between" role="status">
+          <span>
+            Mic only: speaker audio may be labelled as Me. Use headphones or set
+            a Remote source in Settings.
+          </span>
+          <button
+            type="button"
+            className="btn-ghost small"
+            onClick={() => setMicBannerDismissed(true)}
+            aria-label="Dismiss mic-only notice"
+          >
+            Dismiss
           </button>
         </div>
       )}
@@ -285,6 +315,7 @@ export function LiveView({
         <div className="transcript-toolbar">
           <span className="toolbar-count">
             {segments.length} {segments.length === 1 ? "segment" : "segments"}
+            {segments.length > 0 && " · Click a speaker badge to relabel"}
           </span>
           <div className="toolbar-actions">
             <button
@@ -317,40 +348,52 @@ export function LiveView({
               <div className="empty-state">
                 <p className="empty-headline">Press Start and speak</p>
                 <p className="empty-hint">
-                  Audio is captured from your microphone and transcribed
-                  locally on your Mac with Whisper large-v3-turbo.
+                  Audio is captured locally and transcribed on your Mac with
+                  Whisper large-v3-turbo.
                 </p>
               </div>
             ) : (
               <>
-                {segments.map((seg, idx) => (
+                {segments.map((seg, idx) => {
+                  const isMe = seg.speaker === "Me";
+                  return (
+                    <article
+                      key={`${seg.start_ms}-${idx}`}
+                      className={`segment-row bubble ${isMe ? "align-me" : "align-remote"}`}
+                    >
+                      <div className="segment-meta">
+                        <button
+                          type="button"
+                          className={`speaker-toggle-btn ${isMe ? "me" : "other"}`}
+                          onClick={() => toggleSpeaker(seg)}
+                          title="Click to toggle speaker (Me / Remote)"
+                        >
+                          {seg.speaker}
+                        </button>
+                        <span className="timestamp-tag">
+                          {formatMs(seg.start_ms)}
+                        </span>
+                        {seg.language && (
+                          <span className="lang-badge">
+                            {seg.language.toUpperCase()}
+                          </span>
+                        )}
+                      </div>
+                      <p className="segment-text">{seg.text}</p>
+                    </article>
+                  );
+                })}
+
+                {partial && (
                   <article
-                    key={`${seg.start_ms}-${idx}`}
-                    className="segment-row"
+                    className={`segment-row bubble partial ${partial.speaker === "Me" ? "align-me" : "align-remote"}`}
                   >
                     <div className="segment-meta">
                       <span
-                        className={`speaker-tag ${seg.speaker === "Me" ? "me" : "other"}`}
+                        className={`speaker-tag ${partial.speaker === "Me" ? "me" : "other"}`}
                       >
-                        {seg.speaker}
+                        {partial.speaker}
                       </span>
-                      <span className="timestamp-tag">
-                        {formatMs(seg.start_ms)}
-                      </span>
-                      {seg.language && (
-                        <span className="lang-badge">
-                          {seg.language.toUpperCase()}
-                        </span>
-                      )}
-                    </div>
-                    <p className="segment-text">{seg.text}</p>
-                  </article>
-                ))}
-
-                {partial && (
-                  <article className="segment-row partial">
-                    <div className="segment-meta">
-                      <span className="speaker-tag me">{partial.speaker}</span>
                       <span className="timestamp-tag">
                         {formatMs(partial.start_ms)}
                       </span>

@@ -164,6 +164,67 @@ body,
   display: flex;
   flex-direction: column;
   gap: 3px;
+  max-width: 90%;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background-color: rgba(255, 255, 255, 0.05);
+}
+
+.overlay-segment.align-me {
+  align-self: flex-end;
+  border-right: 3px solid #60a5fa;
+  background-color: rgba(59, 130, 246, 0.14);
+}
+
+.overlay-segment.align-remote {
+  align-self: flex-start;
+  border-left: 3px solid #34d399;
+  background-color: rgba(16, 185, 129, 0.14);
+}
+
+.overlay-speaker-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 0 4px;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.overlay-speaker-btn:hover {
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+.overlay-speaker-btn.me {
+  color: #7dd3fc;
+}
+
+.overlay-speaker-btn.other {
+  color: #6ee7b7;
+}
+
+.overlay-mic-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 11px;
+  line-height: 1.35;
+  background-color: rgba(59, 130, 246, 0.18);
+  border-bottom: 1px solid rgba(96, 165, 250, 0.3);
+  color: #e2e8f0;
+  flex-shrink: 0;
+}
+
+.overlay-banner-dismiss {
+  background: transparent;
+  border: none;
+  color: #e2e8f0;
+  font-size: 14px;
+  cursor: pointer;
+  padding: 0 4px;
 }
 
 .overlay-meta {

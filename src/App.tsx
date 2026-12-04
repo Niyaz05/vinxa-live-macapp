@@ -10,6 +10,7 @@ import type {
   AudioDeviceInfo,
   ModelStatus,
   ShortcutStatus,
+  TranscriptSegment,
 } from "./types/transcript";
 import "./App.css";
 
@@ -26,6 +27,14 @@ function loadInitialSettings(): AppSettings {
         language: typeof parsed.language === "string" ? parsed.language : "auto",
         deviceName:
           typeof parsed.deviceName === "string" ? parsed.deviceName : "",
+        remoteDeviceName:
+          typeof parsed.remoteDeviceName === "string"
+            ? parsed.remoteDeviceName
+            : "",
+        remoteLabel:
+          typeof parsed.remoteLabel === "string" && parsed.remoteLabel.trim()
+            ? parsed.remoteLabel
+            : "Remote",
       };
     }
   } catch {
@@ -34,6 +43,8 @@ function loadInitialSettings(): AppSettings {
   return {
     language: "auto",
     deviceName: "",
+    remoteDeviceName: "",
+    remoteLabel: "Remote",
   };
 }
 
@@ -57,6 +68,7 @@ function App() {
     mockActive,
     setMockActive,
     setStateEvent,
+    relabelLocal,
     clear,
   } = useTranscript();
 
@@ -103,6 +115,8 @@ function App() {
     }
     invoke("set_capture_preferences", {
       deviceName: settings.deviceName || null,
+      remoteDeviceName: settings.remoteDeviceName || null,
+      remoteLabel: settings.remoteLabel || "Remote",
       language: settings.language === "auto" ? null : settings.language,
     }).catch(() => {});
   }, [settings]);
@@ -143,6 +157,8 @@ function App() {
     try {
       await invoke<number>("start_transcription", {
         deviceName: settings.deviceName || null,
+        remoteDeviceName: settings.remoteDeviceName || null,
+        remoteLabel: settings.remoteLabel || "Remote",
         language: settings.language === "auto" ? null : settings.language,
       });
     } catch (err) {
@@ -182,24 +198,47 @@ function App() {
     setErrorMsg(null);
     clear();
     setMockActive(true);
-    setStateEvent({
+    setStateEvent((prev) => ({
+      ...prev,
       state: "listening",
       session_id: null,
       elapsed_ms: 0,
       message: "Running mock demo...",
-    });
+    }));
     try {
       await invoke("start_mock_capture");
     } catch (err) {
       setMockActive(false);
-      setStateEvent({
+      setStateEvent((prev) => ({
+        ...prev,
         state: "idle",
         session_id: null,
         elapsed_ms: 0,
         message: null,
-      });
+      }));
       setErrorMsg(err instanceof Error ? err.message : String(err));
     }
+  }
+
+  async function handleRelabelSegment(
+    seg: TranscriptSegment,
+    newSpeaker: string,
+  ) {
+    if (stateEvent.session_id !== null) {
+      try {
+        await invoke("relabel_segment", {
+          sessionId: stateEvent.session_id,
+          startMs: seg.start_ms,
+          endMs: seg.end_ms,
+          text: seg.text,
+          newSpeaker,
+        });
+        return;
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+      }
+    }
+    relabelLocal(seg, newSpeaker);
   }
 
   async function handleUpdateShortcut(id: string, shortcut: string) {
@@ -278,6 +317,8 @@ function App() {
             shortcuts={shortcuts}
             devices={devices}
             selectedDevice={settings.deviceName}
+            hasRemoteSource={Boolean(settings.remoteDeviceName)}
+            remoteLabel={settings.remoteLabel}
             onSelectDevice={(deviceName) =>
               setSettings((prev) => ({ ...prev, deviceName }))
             }
@@ -288,6 +329,7 @@ function App() {
             onResume={handleResume}
             onStop={handleStop}
             onStartMock={handleStartMock}
+            onRelabelSegment={handleRelabelSegment}
             onClear={clear}
             errorMsg={errorMsg}
           />

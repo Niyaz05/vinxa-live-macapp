@@ -121,8 +121,8 @@ export function SettingsView({
         <div>
           <h1 className="view-title">Settings</h1>
           <p className="view-subtitle">
-            Configure your local Whisper model file, shortcuts, language, and
-            microphone
+            Configure your local Whisper model file, audio sources, shortcuts,
+            and language
           </p>
         </div>
       </header>
@@ -174,6 +174,76 @@ export function SettingsView({
             >
               Recheck
             </button>
+          </div>
+        </section>
+
+        <section className="settings-card">
+          <h2 className="settings-card-title">Audio Sources</h2>
+          <p className="settings-desc">
+            Microphone audio is tagged <strong>Me</strong>. Optionally select a
+            virtual loopback input (such as <strong>BlackHole 2ch</strong>) as
+            the Remote source to separate call participants from your mic.
+          </p>
+
+          <div className="field-row">
+            <label className="field-label grow">
+              <span>Microphone (Me)</span>
+              <select
+                className="select-input full-width"
+                value={settings.deviceName}
+                onChange={(e) =>
+                  onChange({ ...settings, deviceName: e.target.value })
+                }
+              >
+                <option value="">System Default Mic</option>
+                {devices.map((d) => (
+                  <option key={d.name} value={d.name}>
+                    {d.name}
+                    {d.is_default ? " (Default)" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={onRefreshDevices}
+            >
+              Refresh
+            </button>
+          </div>
+
+          <div className="field-row">
+            <label className="field-label grow">
+              <span>Remote source (Optional, e.g. BlackHole 2ch)</span>
+              <select
+                className="select-input full-width"
+                value={settings.remoteDeviceName}
+                onChange={(e) =>
+                  onChange({ ...settings, remoteDeviceName: e.target.value })
+                }
+              >
+                <option value="">None (Mic only)</option>
+                {devices.map((d) => (
+                  <option key={d.name} value={d.name}>
+                    {d.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="field-label">
+              <span>Remote label</span>
+              <input
+                type="text"
+                className="search-input remote-label-input"
+                value={settings.remoteLabel}
+                placeholder="Remote"
+                onChange={(e) =>
+                  onChange({ ...settings, remoteLabel: e.target.value })
+                }
+              />
+            </label>
           </div>
         </section>
 
@@ -265,41 +335,6 @@ export function SettingsView({
               ))}
             </select>
           </label>
-        </section>
-
-        <section className="settings-card">
-          <h2 className="settings-card-title">Microphone</h2>
-          <p className="settings-desc">
-            Choose the input device used when you press Start.
-          </p>
-
-          <div className="field-row">
-            <label className="field-label grow">
-              <span>Input device</span>
-              <select
-                className="select-input"
-                value={settings.deviceName}
-                onChange={(e) =>
-                  onChange({ ...settings, deviceName: e.target.value })
-                }
-              >
-                <option value="">System Default Mic</option>
-                {devices.map((d) => (
-                  <option key={d.name} value={d.name}>
-                    {d.name}
-                    {d.is_default ? " (Default)" : ""}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button
-              type="button"
-              className="btn-ghost"
-              onClick={onRefreshDevices}
-            >
-              Refresh
-            </button>
-          </div>
         </section>
       </div>
     </div>
