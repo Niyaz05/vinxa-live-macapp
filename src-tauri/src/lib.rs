@@ -1,7 +1,13 @@
 pub mod commands;
 pub mod models;
+pub mod storage;
 
-use commands::start_mock_capture;
+use std::sync::Mutex;
+
+use commands::{
+    delete_session, list_sessions, load_segments, search_transcripts, start_mock_capture, DbState,
+};
+use storage::{keychain, SqliteStorage};
 use tauri::Manager;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
@@ -24,6 +30,17 @@ fn toggle_overlay_window(app: &tauri::AppHandle) {
     }
 }
 
+fn init_storage(app: &tauri::App) -> Result<SqliteStorage, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app data dir: {e}"))?;
+    let db_path = data_dir.join("vinxa-live.db");
+    let key = keychain::get_or_create_db_key()?;
+    SqliteStorage::open(&db_path, &key)
+        .map_err(|e| format!("Failed to open encrypted database: {e}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let toggle_shortcut = Shortcut::new(Some(Modifiers::ALT | Modifiers::SUPER), Code::KeyR);
@@ -40,19 +57,29 @@ pub fn run() {
                 .build(),
         )
         .setup(move |app| {
-            // Ensure the main window is visible and focused on launch.
+            let db_result = init_storage(app);
+            if let Err(ref err) = db_result {
+                eprintln!("Warning: storage initialization failed: {err}");
+            }
+            app.manage(DbState(Mutex::new(db_result)));
+
             if let Some(main_win) = app.get_webview_window("main") {
                 let _ = main_win.show();
                 let _ = main_win.set_focus();
             }
 
-            // Do not abort app startup if the global shortcut is already claimed.
             if let Err(err) = app.global_shortcut().register(toggle_shortcut) {
                 eprintln!("Warning: could not register global shortcut Alt+Cmd+R: {err}");
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![start_mock_capture])
+        .invoke_handler(tauri::generate_handler![
+            start_mock_capture,
+            list_sessions,
+            load_segments,
+            search_transcripts,
+            delete_session
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
