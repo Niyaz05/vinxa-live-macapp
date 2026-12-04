@@ -1,11 +1,15 @@
+pub mod audio;
 pub mod commands;
 pub mod models;
 pub mod storage;
+pub mod whisper;
 
 use std::sync::Mutex;
 
 use commands::{
-    delete_session, list_sessions, load_segments, search_transcripts, start_mock_capture, DbState,
+    delete_session, get_model_status, list_audio_devices, list_sessions, load_segments,
+    search_transcripts, start_mock_capture, start_transcription, stop_transcription, DbState,
+    TranscriptionState,
 };
 use storage::{keychain, SqliteStorage};
 use tauri::Manager;
@@ -62,6 +66,7 @@ pub fn run() {
                 eprintln!("Warning: storage initialization failed: {err}");
             }
             app.manage(DbState(Mutex::new(db_result)));
+            app.manage(TranscriptionState::new());
 
             if let Some(main_win) = app.get_webview_window("main") {
                 let _ = main_win.show();
@@ -74,6 +79,10 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            start_transcription,
+            stop_transcription,
+            list_audio_devices,
+            get_model_status,
             start_mock_capture,
             list_sessions,
             load_segments,
