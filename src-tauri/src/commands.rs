@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
@@ -9,7 +10,7 @@ use crate::models::{Session, TranscriptSegment};
 use crate::storage::{SqliteStorage, Storage};
 use crate::whisper::worker::{emit_status, spawn_worker, WorkerParams};
 use crate::whisper::{
-    load_or_get_cached_model, resolve_model_status, CachedModel, ModelStatus,
+    inspect_model_file, save_model_path_setting, start_background_load, ModelManager, ModelStatus,
 };
 
 pub struct DbState(pub Mutex<Result<SqliteStorage, String>>);
@@ -23,14 +24,12 @@ pub struct ActiveTranscription {
 
 pub struct TranscriptionState {
     active: Mutex<Option<ActiveTranscription>>,
-    model_cache: Mutex<Option<CachedModel>>,
 }
 
 impl TranscriptionState {
     pub fn new() -> Self {
         Self {
             active: Mutex::new(None),
-            model_cache: Mutex::new(None),
         }
     }
 }
@@ -66,17 +65,41 @@ pub fn list_audio_devices() -> Result<Vec<AudioDeviceInfo>, String> {
 }
 
 #[tauri::command]
-pub fn get_model_status(app: AppHandle, model_size: Option<String>) -> ModelStatus {
-    resolve_model_status(&app, model_size.as_deref())
+pub fn get_model_status(model_manager: State<'_, Arc<ModelManager>>) -> ModelStatus {
+    model_manager.current_status()
+}
+
+#[tauri::command]
+pub fn set_model_path(
+    app: AppHandle,
+    model_manager: State<'_, Arc<ModelManager>>,
+    path: String,
+) -> Result<ModelStatus, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Model file path cannot be empty.".to_string());
+    }
+    let pb = PathBuf::from(trimmed);
+    let (_size, fmt) = inspect_model_file(&pb)?;
+    if !fmt.is_loadable() {
+        return Err(format!(
+            "Unsupported model format ({}). whisper.cpp requires a ggml .bin or GGUF model file.",
+            fmt.as_str()
+        ));
+    }
+
+    save_model_path_setting(&app, &pb)?;
+    start_background_load(app, Arc::clone(&*model_manager), pb);
+    Ok(model_manager.current_status())
 }
 
 #[tauri::command]
 pub async fn start_transcription(
     app: AppHandle,
     transcription: State<'_, TranscriptionState>,
+    model_manager: State<'_, Arc<ModelManager>>,
     db: State<'_, DbState>,
     device_name: Option<String>,
-    model_size: Option<String>,
     language: Option<String>,
 ) -> Result<i64, String> {
     {
@@ -89,23 +112,29 @@ pub async fn start_transcription(
         }
     }
 
-    let model_status = resolve_model_status(&app, model_size.as_deref());
-    if !model_status.available {
-        let msg = format!(
-            "Whisper model ({}) is missing. Run `{}` to download it.",
-            model_status.file_name, model_status.download_command
-        );
+    let status = model_manager.current_status();
+    if status.status == "missing" {
+        let msg = "Whisper large-v3-turbo model not found. Click \"Choose model file...\" or set VINXA_WHISPER_MODEL_PATH.".to_string();
         emit_status(&app, "error", Some(msg.clone()));
         return Err(msg);
     }
 
-    emit_status(&app, "loading", Some("Loading Whisper model...".to_string()));
+    if status.status == "loading" {
+        emit_status(
+            &app,
+            "loading",
+            Some("Loading large-v3-turbo model...".to_string()),
+        );
+    }
 
-    let model_path = std::path::PathBuf::from(&model_status.path);
-    let ctx = load_or_get_cached_model(&transcription.model_cache, &model_path).map_err(|e| {
-        emit_status(&app, "error", Some(e.clone()));
-        e
-    })?;
+    let manager_clone = Arc::clone(&*model_manager);
+    let ctx = tauri::async_runtime::spawn_blocking(move || manager_clone.wait_for_context())
+        .await
+        .map_err(|e| format!("Model load task failed: {e}"))?
+        .map_err(|e| {
+            emit_status(&app, "error", Some(e.clone()));
+            e
+        })?;
 
     let (tx, rx) = mpsc::sync_channel::<Vec<f32>>(128);
     let mut mic = MicSource::new(device_name);
@@ -115,7 +144,7 @@ pub async fn start_transcription(
     }
 
     let started_unix = unix_now_secs();
-    let title = format!("Live Session ({})", model_status.model_size);
+    let title = "Live Session (large-v3-turbo)".to_string();
     let session_id = match with_db(&db, |s| s.save_session(&title, started_unix)) {
         Ok(id) => id,
         Err(err) => {
@@ -186,7 +215,9 @@ pub async fn stop_transcription(
     }
 
     let duration_sec = active.started_at.elapsed().as_secs() as i64;
-    with_db(&db, |s| s.finish_session(active.session_id, duration_sec, None))?;
+    with_db(&db, |s| {
+        s.finish_session(active.session_id, duration_sec, None)
+    })?;
     emit_status(&app, "idle", None);
     Ok(())
 }

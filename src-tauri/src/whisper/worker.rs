@@ -1,4 +1,4 @@
-//! Background Whisper rolling-window transcription worker.
+//! Background Whisper rolling-window worker tuned for large-v3-turbo.
 use crate::audio::{AudioSource, TARGET_SAMPLE_RATE};
 use crate::commands::DbState;
 use crate::models::TranscriptSegment;
@@ -7,7 +7,7 @@ use serde::Serialize;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
@@ -15,11 +15,13 @@ use whisper_rs::{FullParams, SamplingStrategy, WhisperContext};
 
 const VAD_RMS_THRESHOLD: f32 = 0.012;
 const PREROLL_SAMPLES: usize = (TARGET_SAMPLE_RATE as usize) * 300 / 1000; // 300 ms
-const MIN_INFER_SAMPLES: usize = (TARGET_SAMPLE_RATE as usize) * 500 / 1000; // 500 ms
-const PARTIAL_STEP_SAMPLES: usize = (TARGET_SAMPLE_RATE as usize) * 600 / 1000; // 600 ms
-const PAUSE_SILENCE_MS: usize = 700;
+const MIN_INFER_SAMPLES: usize = (TARGET_SAMPLE_RATE as usize) * 800 / 1000; // 800 ms
+const PARTIAL_STEP_SAMPLES: usize = (TARGET_SAMPLE_RATE as usize) * 1200 / 1000; // 1.2 s step
+const PAUSE_SILENCE_MS: usize = 750;
 const MAX_UTTERANCE_SAMPLES: usize = (TARGET_SAMPLE_RATE as usize) * 15; // 15 s cap
 const LEVEL_EMIT_INTERVAL: Duration = Duration::from_millis(80);
+const FALLING_BEHIND_THRESHOLD: Duration = Duration::from_millis(1800);
+const CAUGHT_UP_THRESHOLD: Duration = Duration::from_millis(1300);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TranscriptionStatusPayload {
@@ -38,6 +40,21 @@ pub struct WorkerParams {
     pub session_started: Instant,
 }
 
+struct InferenceJob {
+    audio: Vec<f32>,
+    start_ms: i64,
+    end_ms: i64,
+    is_final: bool,
+}
+
+#[derive(Default)]
+struct InferenceQueue {
+    finals: VecDeque<InferenceJob>,
+    latest_partial: Option<InferenceJob>,
+    dropped_partial: bool,
+    closed: bool,
+}
+
 pub fn emit_status(app: &AppHandle, state: &str, message: Option<String>) {
     let _ = app.emit(
         "transcription-status",
@@ -50,26 +67,23 @@ pub fn emit_status(app: &AppHandle, state: &str, message: Option<String>) {
 
 pub fn spawn_worker(params: WorkerParams) -> Result<JoinHandle<()>, String> {
     std::thread::Builder::new()
-        .name("vinxa-whisper-worker".into())
-        .spawn(move || run_worker(params))
-        .map_err(|e| format!("Failed to spawn Whisper worker thread: {e}"))
+        .name("vinxa-vad-collector".into())
+        .spawn(move || run_collector(params))
+        .map_err(|e| format!("Failed to spawn Whisper collector thread: {e}"))
 }
 
-fn run_worker(mut params: WorkerParams) {
+fn run_collector(mut params: WorkerParams) {
     emit_status(&params.app, "listening", None);
+    let _ = params.app.emit("falling-behind", false);
 
-    let mut state = match params.ctx.create_state() {
-        Ok(s) => s,
-        Err(err) => {
-            emit_status(
-                &params.app,
-                "error",
-                Some(format!("Failed to initialize Whisper state: {err}")),
-            );
-            let _ = params.source.stop();
-            return;
-        }
-    };
+    let queue = Arc::new((Mutex::new(InferenceQueue::default()), Condvar::new()));
+    let infer_handle = spawn_inference_thread(
+        params.app.clone(),
+        Arc::clone(&params.ctx),
+        params.session_id,
+        params.language.clone(),
+        Arc::clone(&queue),
+    );
 
     let mut preroll: VecDeque<f32> = VecDeque::with_capacity(PREROLL_SAMPLES + 2048);
     let mut utterance: Vec<f32> = Vec::new();
@@ -117,7 +131,6 @@ fn run_worker(mut params: WorkerParams) {
                     continue;
                 }
 
-                // Currently inside an utterance.
                 utterance.extend_from_slice(&chunk);
                 samples_since_partial += chunk.len();
 
@@ -133,22 +146,23 @@ fn run_worker(mut params: WorkerParams) {
                 if reached_pause || reached_cap {
                     let end_ms = params.session_started.elapsed().as_millis() as i64;
                     let keep_len = if reached_pause {
-                        let trim_tail = silence_samples.saturating_sub(TARGET_SAMPLE_RATE as usize / 5);
+                        let trim_tail =
+                            silence_samples.saturating_sub(TARGET_SAMPLE_RATE as usize / 5);
                         utterance.len().saturating_sub(trim_tail)
                     } else {
                         utterance.len()
                     };
 
                     if keep_len >= MIN_INFER_SAMPLES {
-                        if let Some(seg) = infer_segment(
-                            &mut state,
-                            &utterance[..keep_len],
-                            params.language.as_deref(),
-                            utterance_start_ms,
-                            end_ms.max(utterance_start_ms + 100),
-                        ) {
-                            save_and_emit_final(&params.app, params.session_id, seg);
-                        }
+                        enqueue_job(
+                            &queue,
+                            InferenceJob {
+                                audio: utterance[..keep_len].to_vec(),
+                                start_ms: utterance_start_ms,
+                                end_ms: end_ms.max(utterance_start_ms + 100),
+                                is_final: true,
+                            },
+                        );
                     }
 
                     utterance.clear();
@@ -160,15 +174,15 @@ fn run_worker(mut params: WorkerParams) {
                 {
                     samples_since_partial = 0;
                     let end_ms = params.session_started.elapsed().as_millis() as i64;
-                    if let Some(partial) = infer_segment(
-                        &mut state,
-                        &utterance,
-                        params.language.as_deref(),
-                        utterance_start_ms,
-                        end_ms.max(utterance_start_ms + 100),
-                    ) {
-                        let _ = params.app.emit("transcript-partial", partial);
-                    }
+                    enqueue_job(
+                        &queue,
+                        InferenceJob {
+                            audio: utterance.clone(),
+                            start_ms: utterance_start_ms,
+                            end_ms: end_ms.max(utterance_start_ms + 100),
+                            is_final: false,
+                        },
+                    );
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -176,7 +190,6 @@ fn run_worker(mut params: WorkerParams) {
         }
     }
 
-    // Stop audio capture first and drain any remaining buffered speech.
     let _ = params.source.stop();
     while let Ok(chunk) = params.rx.try_recv() {
         if speaking {
@@ -186,19 +199,126 @@ fn run_worker(mut params: WorkerParams) {
 
     if speaking && utterance.len() >= MIN_INFER_SAMPLES {
         let end_ms = params.session_started.elapsed().as_millis() as i64;
-        if let Some(seg) = infer_segment(
-            &mut state,
-            &utterance,
-            params.language.as_deref(),
-            utterance_start_ms,
-            end_ms.max(utterance_start_ms + 100),
-        ) {
-            save_and_emit_final(&params.app, params.session_id, seg);
-        }
+        enqueue_job(
+            &queue,
+            InferenceJob {
+                audio: utterance,
+                start_ms: utterance_start_ms,
+                end_ms: end_ms.max(utterance_start_ms + 100),
+                is_final: true,
+            },
+        );
     }
 
+    {
+        let (lock, cvar) = &*queue;
+        let mut guard = lock.lock().expect("inference queue lock");
+        guard.closed = true;
+        cvar.notify_all();
+    }
+
+    if let Ok(handle) = infer_handle {
+        let _ = handle.join();
+    }
+
+    let _ = params.app.emit("falling-behind", false);
     let _ = params.app.emit("audio-level", 0.0_f32);
     emit_status(&params.app, "idle", None);
+}
+
+fn enqueue_job(queue: &Arc<(Mutex<InferenceQueue>, Condvar)>, job: InferenceJob) {
+    let (lock, cvar) = &**queue;
+    let mut guard = lock.lock().expect("inference queue lock");
+    if job.is_final {
+        // Clear any stale partial for this completed utterance.
+        guard.latest_partial = None;
+        guard.finals.push_back(job);
+    } else {
+        // Latest-wins overwrite prevents backlog buildup when inference lags.
+        if guard.latest_partial.is_some() {
+            guard.dropped_partial = true;
+        }
+        guard.latest_partial = Some(job);
+    }
+    cvar.notify_one();
+}
+
+fn spawn_inference_thread(
+    app: AppHandle,
+    ctx: Arc<WhisperContext>,
+    session_id: i64,
+    language: Option<String>,
+    queue: Arc<(Mutex<InferenceQueue>, Condvar)>,
+) -> Result<JoinHandle<()>, String> {
+    std::thread::Builder::new()
+        .name("vinxa-whisper-infer".into())
+        .spawn(move || {
+            let mut state = match ctx.create_state() {
+                Ok(s) => s,
+                Err(err) => {
+                    emit_status(
+                        &app,
+                        "error",
+                        Some(format!("Failed to initialize Whisper state: {err}")),
+                    );
+                    return;
+                }
+            };
+
+            let mut lagging = false;
+
+            loop {
+                let (job, dropped_before) = {
+                    let (lock, cvar) = &*queue;
+                    let mut guard = lock.lock().expect("inference queue lock");
+                    while guard.finals.is_empty()
+                        && guard.latest_partial.is_none()
+                        && !guard.closed
+                    {
+                        guard = cvar.wait(guard).expect("inference queue wait");
+                    }
+
+                    let dropped = guard.dropped_partial;
+                    guard.dropped_partial = false;
+
+                    if let Some(final_job) = guard.finals.pop_front() {
+                        (final_job, dropped)
+                    } else if let Some(partial_job) = guard.latest_partial.take() {
+                        (partial_job, dropped)
+                    } else {
+                        break; // closed and empty
+                    }
+                };
+
+                let infer_start = Instant::now();
+                let seg_opt = infer_segment(
+                    &mut state,
+                    &job.audio,
+                    language.as_deref(),
+                    job.start_ms,
+                    job.end_ms,
+                );
+                let elapsed = infer_start.elapsed();
+
+                let now_lagging = dropped_before || elapsed > FALLING_BEHIND_THRESHOLD;
+                if now_lagging && !lagging {
+                    lagging = true;
+                    let _ = app.emit("falling-behind", true);
+                } else if !now_lagging && lagging && elapsed <= CAUGHT_UP_THRESHOLD {
+                    lagging = false;
+                    let _ = app.emit("falling-behind", false);
+                }
+
+                if let Some(seg) = seg_opt {
+                    if job.is_final {
+                        save_and_emit_final(&app, session_id, seg);
+                    } else {
+                        let _ = app.emit("transcript-partial", seg);
+                    }
+                }
+            }
+        })
+        .map_err(|e| format!("Failed to spawn Whisper inference thread: {e}"))
 }
 
 fn push_preroll(preroll: &mut VecDeque<f32>, chunk: &[f32]) {
@@ -226,6 +346,7 @@ fn infer_segment(
     end_ms: i64,
 ) -> Option<TranscriptSegment> {
     let mut full_params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+    full_params.set_translate(false);
     full_params.set_print_special(false);
     full_params.set_print_progress(false);
     full_params.set_print_realtime(false);
@@ -239,7 +360,10 @@ fn infer_segment(
         .unwrap_or(4);
     full_params.set_n_threads(threads);
 
-    match language.map(str::trim).filter(|l| !l.is_empty() && *l != "auto") {
+    match language
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && *l != "auto")
+    {
         Some(lang) => full_params.set_language(Some(lang)),
         None => full_params.set_language(None),
     }

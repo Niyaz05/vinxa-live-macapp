@@ -4,16 +4,17 @@ pub mod models;
 pub mod storage;
 pub mod whisper;
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use commands::{
     delete_session, get_model_status, list_audio_devices, list_sessions, load_segments,
-    search_transcripts, start_mock_capture, start_transcription, stop_transcription, DbState,
-    TranscriptionState,
+    search_transcripts, set_model_path, start_mock_capture, start_transcription,
+    stop_transcription, DbState, TranscriptionState,
 };
 use storage::{keychain, SqliteStorage};
 use tauri::Manager;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use whisper::{resolve_model_candidate, start_background_load, ModelManager};
 
 fn toggle_overlay_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("overlay") {
@@ -51,6 +52,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {
@@ -68,6 +70,13 @@ pub fn run() {
             app.manage(DbState(Mutex::new(db_result)));
             app.manage(TranscriptionState::new());
 
+            let model_manager = Arc::new(ModelManager::new());
+            app.manage(Arc::clone(&model_manager));
+
+            if let Some(model_path) = resolve_model_candidate(app.handle()) {
+                start_background_load(app.handle().clone(), model_manager, model_path);
+            }
+
             if let Some(main_win) = app.get_webview_window("main") {
                 let _ = main_win.show();
                 let _ = main_win.set_focus();
@@ -83,6 +92,7 @@ pub fn run() {
             stop_transcription,
             list_audio_devices,
             get_model_status,
+            set_model_path,
             start_mock_capture,
             list_sessions,
             load_segments,
