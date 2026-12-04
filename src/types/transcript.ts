@@ -30,11 +30,27 @@ export interface ModelStatus {
   message: string | null;
 }
 
-export type TranscriptionStateName = "idle" | "loading" | "listening" | "error";
+export type TranscriptionPhaseName =
+  | "idle"
+  | "loading"
+  | "listening"
+  | "paused"
+  | "stopping";
 
-export interface TranscriptionStatusPayload {
-  state: TranscriptionStateName;
+export interface TranscriptionStateEvent {
+  state: TranscriptionPhaseName;
+  session_id: number | null;
+  elapsed_ms: number;
   message: string | null;
+}
+
+export interface ShortcutStatus {
+  id: string;
+  label: string;
+  shortcut: string;
+  display: string;
+  registered: boolean;
+  error: string | null;
 }
 
 export interface AppSettings {

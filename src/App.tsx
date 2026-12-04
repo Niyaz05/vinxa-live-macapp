@@ -9,6 +9,7 @@ import type {
   AppSettings,
   AudioDeviceInfo,
   ModelStatus,
+  ShortcutStatus,
 } from "./types/transcript";
 import "./App.css";
 
@@ -42,6 +43,7 @@ function App() {
   const [devices, setDevices] = useState<AudioDeviceInfo[]>([]);
   const [polledModelStatus, setPolledModelStatus] =
     useState<ModelStatus | null>(null);
+  const [shortcuts, setShortcuts] = useState<ShortcutStatus[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const {
@@ -49,11 +51,12 @@ function App() {
     partial,
     audioLevel,
     fallingBehind,
-    status,
+    stateEvent,
+    elapsedMs,
     liveModelStatus,
     mockActive,
     setMockActive,
-    setStatus,
+    setStateEvent,
     clear,
   } = useTranscript();
 
@@ -77,10 +80,20 @@ function App() {
     }
   }, []);
 
+  const refreshShortcuts = useCallback(async () => {
+    try {
+      const list = await invoke<ShortcutStatus[]>("get_shortcut_statuses");
+      setShortcuts(list);
+    } catch {
+      // Ignore outside Tauri runtime
+    }
+  }, []);
+
   useEffect(() => {
     refreshDevices();
     refreshModelStatus();
-  }, [refreshDevices, refreshModelStatus]);
+    refreshShortcuts();
+  }, [refreshDevices, refreshModelStatus, refreshShortcuts]);
 
   useEffect(() => {
     try {
@@ -88,13 +101,17 @@ function App() {
     } catch {
       // Ignore storage failure
     }
+    invoke("set_capture_preferences", {
+      deviceName: settings.deviceName || null,
+      language: settings.language === "auto" ? null : settings.language,
+    }).catch(() => {});
   }, [settings]);
 
   useEffect(() => {
-    if (status.state === "error" && status.message) {
-      setErrorMsg(status.message);
+    if (stateEvent.state === "idle" && stateEvent.message) {
+      setErrorMsg(stateEvent.message);
     }
-  }, [status]);
+  }, [stateEvent]);
 
   async function handleChooseModelFile() {
     setErrorMsg(null);
@@ -131,7 +148,24 @@ function App() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setErrorMsg(msg);
-      setStatus({ state: "error", message: msg });
+    }
+  }
+
+  async function handlePause() {
+    setErrorMsg(null);
+    try {
+      await invoke("pause_transcription");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleResume() {
+    setErrorMsg(null);
+    try {
+      await invoke("resume_transcription");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -148,15 +182,41 @@ function App() {
     setErrorMsg(null);
     clear();
     setMockActive(true);
-    setStatus({ state: "listening", message: "Running mock demo..." });
+    setStateEvent({
+      state: "listening",
+      session_id: null,
+      elapsed_ms: 0,
+      message: "Running mock demo...",
+    });
     try {
       await invoke("start_mock_capture");
     } catch (err) {
       setMockActive(false);
-      setStatus({ state: "idle", message: null });
+      setStateEvent({
+        state: "idle",
+        session_id: null,
+        elapsed_ms: 0,
+        message: null,
+      });
       setErrorMsg(err instanceof Error ? err.message : String(err));
     }
   }
+
+  async function handleUpdateShortcut(id: string, shortcut: string) {
+    const updated = await invoke<ShortcutStatus[]>("update_shortcut", {
+      id,
+      shortcut,
+    });
+    setShortcuts(updated);
+  }
+
+  async function handleResetShortcuts() {
+    const updated = await invoke<ShortcutStatus[]>("reset_shortcuts");
+    setShortcuts(updated);
+  }
+
+  const overlayShortcut =
+    shortcuts.find((s) => s.id === "toggle_overlay")?.display ?? "⌥⌘R";
 
   return (
     <div className="app-layout">
@@ -200,7 +260,7 @@ function App() {
 
         <div className="sidebar-footer">
           <span>Overlay</span>
-          <kbd>⌥⌘R</kbd>
+          <kbd>{overlayShortcut}</kbd>
         </div>
       </aside>
 
@@ -211,9 +271,11 @@ function App() {
             partial={partial}
             audioLevel={audioLevel}
             fallingBehind={fallingBehind}
-            status={status}
+            stateEvent={stateEvent}
+            elapsedMs={elapsedMs}
             mockActive={mockActive}
             modelStatus={modelStatus}
+            shortcuts={shortcuts}
             devices={devices}
             selectedDevice={settings.deviceName}
             onSelectDevice={(deviceName) =>
@@ -222,6 +284,8 @@ function App() {
             onRefreshDevices={refreshDevices}
             onChooseModelFile={handleChooseModelFile}
             onStart={handleStart}
+            onPause={handlePause}
+            onResume={handleResume}
             onStop={handleStop}
             onStartMock={handleStartMock}
             onClear={clear}
@@ -236,10 +300,13 @@ function App() {
             settings={settings}
             onChange={setSettings}
             modelStatus={modelStatus}
+            shortcuts={shortcuts}
             devices={devices}
             onRefreshDevices={refreshDevices}
             onRefreshModel={refreshModelStatus}
             onChooseModelFile={handleChooseModelFile}
+            onUpdateShortcut={handleUpdateShortcut}
+            onResetShortcuts={handleResetShortcuts}
           />
         )}
       </main>

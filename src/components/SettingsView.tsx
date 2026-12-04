@@ -1,18 +1,23 @@
+import { useState } from "react";
 import { formatBytes } from "../hooks/useTranscript";
 import type {
   AppSettings,
   AudioDeviceInfo,
   ModelStatus,
+  ShortcutStatus,
 } from "../types/transcript";
 
 interface SettingsViewProps {
   settings: AppSettings;
   onChange: (next: AppSettings) => void;
   modelStatus: ModelStatus | null;
+  shortcuts: ShortcutStatus[];
   devices: AudioDeviceInfo[];
   onRefreshDevices: () => void;
   onRefreshModel: () => void;
   onChooseModelFile: () => void;
+  onUpdateShortcut: (id: string, accelerator: string) => Promise<void>;
+  onResetShortcuts: () => Promise<void>;
 }
 
 const LANGUAGE_OPTIONS = [
@@ -26,15 +31,48 @@ const LANGUAGE_OPTIONS = [
   { value: "zh", label: "Chinese (zh)" },
 ];
 
+function keyEventToAccelerator(e: React.KeyboardEvent): string | null {
+  const ignored = ["Meta", "Alt", "Control", "Shift", "CapsLock", "Escape"];
+  if (ignored.includes(e.key)) return null;
+
+  const mods: string[] = [];
+  if (e.ctrlKey) mods.push("Ctrl");
+  if (e.altKey) mods.push("Alt");
+  if (e.shiftKey) mods.push("Shift");
+  if (e.metaKey) mods.push("Cmd");
+  if (mods.length === 0) return null;
+
+  let keyName = "";
+  if (e.code.startsWith("Key")) {
+    keyName = e.code.slice(3);
+  } else if (e.code.startsWith("Digit")) {
+    keyName = e.code.slice(5);
+  } else if (/^F([1-9]|1[0-2])$/.test(e.code)) {
+    keyName = e.code;
+  } else if (e.code === "Space") {
+    keyName = "Space";
+  } else {
+    return null;
+  }
+
+  return [...mods, keyName].join("+");
+}
+
 export function SettingsView({
   settings,
   onChange,
   modelStatus,
+  shortcuts,
   devices,
   onRefreshDevices,
   onRefreshModel,
   onChooseModelFile,
+  onUpdateShortcut,
+  onResetShortcuts,
 }: SettingsViewProps) {
+  const [rebindingId, setRebindingId] = useState<string | null>(null);
+  const [shortcutError, setShortcutError] = useState<string | null>(null);
+
   function chipTone(status: string | undefined): string {
     if (status === "ready") return "ok";
     if (status === "loading") return "warn";
@@ -48,13 +86,43 @@ export function SettingsView({
     return "Missing";
   }
 
+  async function handleShortcutKeyDown(
+    e: React.KeyboardEvent<HTMLButtonElement>,
+    id: string,
+  ) {
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (e.key === "Escape") {
+      setRebindingId(null);
+      return;
+    }
+
+    const accel = keyEventToAccelerator(e);
+    if (!accel) {
+      setShortcutError(
+        "Press a modifier (⌘, ⌥, ⌃, or ⇧) together with A-Z, 0-9, F1-F12, or Space.",
+      );
+      return;
+    }
+
+    setShortcutError(null);
+    setRebindingId(null);
+    try {
+      await onUpdateShortcut(id, accel);
+    } catch (err) {
+      setShortcutError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   return (
     <div className="view-shell">
       <header className="view-header">
         <div>
           <h1 className="view-title">Settings</h1>
           <p className="view-subtitle">
-            Configure your local Whisper model file, language, and microphone
+            Configure your local Whisper model file, shortcuts, language, and
+            microphone
           </p>
         </div>
       </header>
@@ -106,6 +174,71 @@ export function SettingsView({
             >
               Recheck
             </button>
+          </div>
+        </section>
+
+        <section className="settings-card">
+          <div className="model-status-row">
+            <h2 className="settings-card-title">Shortcuts</h2>
+            <button
+              type="button"
+              className="btn-ghost small"
+              onClick={() => {
+                setShortcutError(null);
+                onResetShortcuts();
+              }}
+            >
+              Reset Defaults
+            </button>
+          </div>
+          <p className="settings-desc">
+            Global hotkeys work from anywhere on macOS. Click Rebind and press
+            a new key combination (or Esc to cancel).
+          </p>
+
+          {shortcutError && (
+            <div className="alert-banner danger" role="alert">
+              {shortcutError}
+            </div>
+          )}
+
+          <div className="shortcut-list">
+            {shortcuts.map((sc) => {
+              const isRebinding = rebindingId === sc.id;
+              return (
+                <div key={sc.id} className="shortcut-row">
+                  <div className="shortcut-info">
+                    <span className="shortcut-name">{sc.label}</span>
+                    {!sc.registered && sc.error && (
+                      <span className="shortcut-error">{sc.error}</span>
+                    )}
+                  </div>
+                  <div className="shortcut-actions">
+                    <span
+                      className={`status-chip ${sc.registered ? "ok" : "danger"}`}
+                    >
+                      {sc.registered ? "Active" : "Conflict"}
+                    </span>
+                    <kbd>{sc.display}</kbd>
+                    <button
+                      type="button"
+                      className={`btn-ghost small ${isRebinding ? "rebind-active" : ""}`}
+                      onClick={() => {
+                        setShortcutError(null);
+                        setRebindingId(isRebinding ? null : sc.id);
+                      }}
+                      onKeyDown={(e) => {
+                        if (isRebinding) {
+                          handleShortcutKeyDown(e, sc.id);
+                        }
+                      }}
+                    >
+                      {isRebinding ? "Press keys..." : "Rebind"}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </section>
 

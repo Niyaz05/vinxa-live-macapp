@@ -37,6 +37,7 @@ pub struct WorkerParams {
     pub session_id: i64,
     pub language: Option<String>,
     pub stop_flag: Arc<AtomicBool>,
+    pub pause_flag: Arc<AtomicBool>,
     pub session_started: Instant,
 }
 
@@ -92,6 +93,7 @@ fn run_collector(mut params: WorkerParams) {
     let mut silence_samples: usize = 0;
     let mut samples_since_partial: usize = 0;
     let mut last_level_emit = Instant::now();
+    let mut was_paused = false;
     let pause_silence_samples = (TARGET_SAMPLE_RATE as usize) * PAUSE_SILENCE_MS / 1000;
 
     loop {
@@ -99,9 +101,36 @@ fn run_collector(mut params: WorkerParams) {
             break;
         }
 
+        let is_paused = params.pause_flag.load(Ordering::Relaxed);
+        if is_paused && !was_paused {
+            was_paused = true;
+            // Finalize any in-flight spoken utterance cleanly when entering Pause.
+            if speaking && utterance.len() >= MIN_INFER_SAMPLES {
+                let end_ms = params.session_started.elapsed().as_millis() as i64;
+                enqueue_job(
+                    &queue,
+                    InferenceJob {
+                        audio: utterance.clone(),
+                        start_ms: utterance_start_ms,
+                        end_ms: end_ms.max(utterance_start_ms + 100),
+                        is_final: true,
+                    },
+                );
+            }
+            utterance.clear();
+            preroll.clear();
+            speaking = false;
+            silence_samples = 0;
+            samples_since_partial = 0;
+            let _ = params.app.emit("audio-level", 0.0_f32);
+        } else if !is_paused && was_paused {
+            was_paused = false;
+        }
+
         match params.rx.recv_timeout(Duration::from_millis(60)) {
             Ok(chunk) => {
-                if chunk.is_empty() {
+                if chunk.is_empty() || is_paused {
+                    // Drop incoming audio while paused without queueing it.
                     continue;
                 }
 
@@ -223,7 +252,6 @@ fn run_collector(mut params: WorkerParams) {
 
     let _ = params.app.emit("falling-behind", false);
     let _ = params.app.emit("audio-level", 0.0_f32);
-    emit_status(&params.app, "idle", None);
 }
 
 fn enqueue_job(queue: &Arc<(Mutex<InferenceQueue>, Condvar)>, job: InferenceJob) {

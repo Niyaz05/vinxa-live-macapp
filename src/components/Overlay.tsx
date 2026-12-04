@@ -1,12 +1,21 @@
 import { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { formatMs, useTranscript } from "../hooks/useTranscript";
+import type { ShortcutStatus } from "../types/transcript";
 import "./Overlay.css";
 
 function Overlay() {
-  const { segments, partial, status } = useTranscript();
+  const { segments, partial, stateEvent } = useTranscript();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [autoScroll, setAutoScroll] = useState(true);
+  const [shortcuts, setShortcuts] = useState<ShortcutStatus[]>([]);
+
+  useEffect(() => {
+    invoke<ShortcutStatus[]>("get_shortcut_statuses")
+      .then(setShortcuts)
+      .catch(() => {});
+  }, []);
 
   function handleScroll() {
     const el = scrollRef.current;
@@ -29,28 +38,70 @@ function Overlay() {
     }
   }
 
-  const isListening = status.state === "listening";
+  const phase = stateEvent.state;
+  const isListening = phase === "listening";
+  const isPaused = phase === "paused";
+  const isStopping = phase === "stopping";
+
+  function shortcutHint(id: string, fallback: string): string {
+    return shortcuts.find((s) => s.id === id)?.display ?? fallback;
+  }
 
   return (
     <div className="overlay-container">
       <header className="overlay-header" data-tauri-drag-region>
         <div className="overlay-title-group" data-tauri-drag-region>
           <span
-            className={`overlay-dot ${isListening ? "live" : ""}`}
+            className={`overlay-dot ${isListening ? "live" : isPaused ? "paused" : ""}`}
             aria-hidden="true"
           />
           <span className="overlay-title" data-tauri-drag-region>
             Live Transcript
           </span>
+          {isPaused && <span className="overlay-paused-badge">Paused</span>}
         </div>
-        <button
-          type="button"
-          className="overlay-close-btn"
-          onClick={handleClose}
-          aria-label="Hide live transcript overlay"
-        >
-          Close
-        </button>
+
+        <div className="overlay-controls">
+          <button
+            type="button"
+            className="overlay-ctrl-btn primary"
+            onClick={() => invoke("start_transcription").catch(() => {})}
+            disabled={phase !== "idle"}
+            title={`Start (${shortcutHint("start_transcription", "⌥⌘S")})`}
+          >
+            Start
+          </button>
+          <button
+            type="button"
+            className="overlay-ctrl-btn"
+            onClick={() =>
+              invoke(
+                isPaused ? "resume_transcription" : "pause_transcription",
+              ).catch(() => {})
+            }
+            disabled={!isListening && !isPaused}
+            title={`${isPaused ? "Resume" : "Pause"} (${shortcutHint("toggle_pause", "⌥⌘P")})`}
+          >
+            {isPaused ? "Resume" : "Pause"}
+          </button>
+          <button
+            type="button"
+            className="overlay-ctrl-btn danger"
+            onClick={() => invoke("stop_transcription").catch(() => {})}
+            disabled={!isListening && !isPaused}
+            title={`Stop (${shortcutHint("stop_transcription", "⌥⌘X")})`}
+          >
+            {isStopping ? "..." : "Stop"}
+          </button>
+          <button
+            type="button"
+            className="overlay-close-btn"
+            onClick={handleClose}
+            aria-label="Hide live transcript overlay"
+          >
+            Close
+          </button>
+        </div>
       </header>
 
       <div
@@ -63,7 +114,9 @@ function Overlay() {
           <p className="overlay-empty">
             {isListening
               ? "Listening... speak into your microphone."
-              : "Press Start in Vinxa Live to begin transcribing."}
+              : isPaused
+                ? "Paused — press Resume or ⌥⌘P to continue."
+                : "Press Start or ⌥⌘S to begin transcribing."}
           </p>
         ) : (
           <>

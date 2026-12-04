@@ -58,6 +58,54 @@ body,
   box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.25);
 }
 
+.overlay-dot.paused {
+  background-color: #f59e0b;
+}
+
+.overlay-paused-badge {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background-color: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+}
+
+.overlay-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  -webkit-app-region: no-drag;
+}
+
+.overlay-ctrl-btn {
+  background: rgba(255, 255, 255, 0.08);
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.overlay-ctrl-btn.primary {
+  background: rgba(37, 99, 235, 0.75);
+  border-color: rgba(96, 165, 250, 0.45);
+}
+
+.overlay-ctrl-btn.danger {
+  background: rgba(220, 38, 38, 0.65);
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+.overlay-ctrl-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 .overlay-title {
   font-size: 12px;
   font-weight: 600;
