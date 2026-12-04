@@ -1,49 +1,105 @@
-import { useState } from "react";
-import reactLogo from "./assets/react.svg";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import "./App.css";
 
 function App() {
-  const [greetMsg, setGreetMsg] = useState("");
-  const [name, setName] = useState("");
+  const [isRecording, setIsRecording] = useState(false);
+  const [segmentCount, setSegmentCount] = useState(0);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  async function greet() {
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    setGreetMsg(await invoke("greet", { name }));
+  useEffect(() => {
+    let isMounted = true;
+    const unlisteners: Array<() => void> = [];
+
+    Promise.all([
+      listen("transcript-segment", () => {
+        if (isMounted) {
+          setSegmentCount((prev) => prev + 1);
+        }
+      }),
+      listen("mock-capture-finished", () => {
+        if (isMounted) {
+          setIsRecording(false);
+        }
+      }),
+    ]).then((fns) => {
+      if (isMounted) {
+        unlisteners.push(...fns);
+      } else {
+        fns.forEach((fn) => fn());
+      }
+    });
+
+    return () => {
+      isMounted = false;
+      unlisteners.forEach((fn) => fn());
+    };
+  }, []);
+
+  async function handleStartMockRecording() {
+    if (isRecording) return;
+    setErrorMsg(null);
+    setSegmentCount(0);
+    setIsRecording(true);
+
+    try {
+      await invoke("start_mock_capture");
+    } catch (err) {
+      setIsRecording(false);
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    }
   }
 
   return (
-    <main className="container">
-      <h1>Welcome to Tauri + React</h1>
+    <main className="dashboard">
+      <header className="dashboard-header">
+        <div>
+          <h1>Vinxa Live</h1>
+          <p className="subtitle">Phase 1 · UI Shell &amp; Mock Pipeline</p>
+        </div>
 
-      <div className="row">
-        <a href="https://vite.dev" target="_blank">
-          <img src="/vite.svg" className="logo vite" alt="Vite logo" />
-        </a>
-        <a href="https://tauri.app" target="_blank">
-          <img src="/tauri.svg" className="logo tauri" alt="Tauri logo" />
-        </a>
-        <a href="https://react.dev" target="_blank">
-          <img src={reactLogo} className="logo react" alt="React logo" />
-        </a>
-      </div>
-      <p>Click on the Tauri, Vite, and React logos to learn more.</p>
+        <div className={`status-badge ${isRecording ? "active" : ""}`}>
+          <span className={`status-dot ${isRecording ? "pulsing" : ""}`} />
+          <span>{isRecording ? "Mock Recording Active" : "Idle"}</span>
+        </div>
+      </header>
 
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          greet();
-        }}
-      >
-        <input
-          id="greet-input"
-          onChange={(e) => setName(e.currentTarget.value)}
-          placeholder="Enter a name..."
-        />
-        <button type="submit">Greet</button>
-      </form>
-      <p>{greetMsg}</p>
+      <section className="control-card">
+        <h2>Mock Transcription Pipeline</h2>
+        <p className="card-description">
+          Emits 5 alternating speaker segments every 2 seconds to the live
+          transcript overlay.
+        </p>
+
+        <button
+          type="button"
+          className="record-button"
+          onClick={handleStartMockRecording}
+          disabled={isRecording}
+        >
+          {isRecording ? "Recording Mock Stream..." : "Start Mock Recording"}
+        </button>
+
+        {isRecording && (
+          <p className="progress-note">
+            Streaming segments: {segmentCount} / 5
+          </p>
+        )}
+
+        {!isRecording && segmentCount > 0 && (
+          <p className="progress-note">
+            Completed mock stream ({segmentCount} segments emitted).
+          </p>
+        )}
+
+        {errorMsg && <p className="error-note">{errorMsg}</p>}
+      </section>
+
+      <footer className="shortcut-hint">
+        Press <kbd>⌥</kbd> + <kbd>⌘</kbd> + <kbd>R</kbd> anywhere to toggle the
+        floating overlay.
+      </footer>
     </main>
   );
 }
