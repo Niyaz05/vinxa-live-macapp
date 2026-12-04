@@ -9,10 +9,11 @@ use std::sync::{Arc, Mutex};
 
 use commands::{
     delete_session, do_start_transcription, do_stop_transcription, do_toggle_pause,
-    get_model_status, get_shortcut_statuses, get_transcription_state, list_audio_devices,
-    list_sessions, load_segments, pause_transcription, reset_shortcuts, resume_transcription,
-    search_transcripts, set_capture_preferences, set_model_path, start_mock_capture,
-    start_transcription, stop_transcription, update_shortcut, DbState, TranscriptionState,
+    get_model_status, get_shortcut_statuses, get_transcription_state, hide_overlay,
+    list_audio_devices, list_sessions, load_segments, pause_transcription, reset_shortcuts,
+    resume_transcription, search_transcripts, set_capture_preferences, set_model_path,
+    start_mock_capture, start_transcription, stop_transcription, update_shortcut, DbState,
+    TranscriptionState,
 };
 use shortcuts::{
     ShortcutManager, ACTION_START, ACTION_STOP, ACTION_TOGGLE_OVERLAY, ACTION_TOGGLE_PAUSE,
@@ -124,6 +125,7 @@ pub fn run() {
             stop_transcription,
             get_transcription_state,
             set_capture_preferences,
+            hide_overlay,
             list_audio_devices,
             get_model_status,
             set_model_path,

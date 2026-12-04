@@ -1,6 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { formatMs, useTranscript } from "../hooks/useTranscript";
 import type { ShortcutStatus } from "../types/transcript";
 import "./Overlay.css";
@@ -11,11 +10,30 @@ function Overlay() {
   const [autoScroll, setAutoScroll] = useState(true);
   const [shortcuts, setShortcuts] = useState<ShortcutStatus[]>([]);
 
+  const handleClose = useCallback(async () => {
+    try {
+      await invoke("hide_overlay");
+    } catch (err) {
+      console.error("Failed to hide overlay:", err);
+    }
+  }, []);
+
   useEffect(() => {
     invoke<ShortcutStatus[]>("get_shortcut_statuses")
       .then(setShortcuts)
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        void handleClose();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleClose]);
 
   function handleScroll() {
     const el = scrollRef.current;
@@ -30,14 +48,6 @@ function Overlay() {
     }
   }, [segments, partial, autoScroll]);
 
-  async function handleClose() {
-    try {
-      await getCurrentWebviewWindow().hide();
-    } catch {
-      // Ignore outside Tauri runtime
-    }
-  }
-
   const phase = stateEvent.state;
   const isListening = phase === "listening";
   const isPaused = phase === "paused";
@@ -47,24 +57,34 @@ function Overlay() {
     return shortcuts.find((s) => s.id === id)?.display ?? fallback;
   }
 
+  function stopDragPropagation(e: React.MouseEvent) {
+    e.stopPropagation();
+  }
+
   return (
     <div className="overlay-container">
-      <header className="overlay-header" data-tauri-drag-region>
+      <header className="overlay-header">
         <div className="overlay-title-group" data-tauri-drag-region>
           <span
             className={`overlay-dot ${isListening ? "live" : isPaused ? "paused" : ""}`}
             aria-hidden="true"
+            data-tauri-drag-region
           />
           <span className="overlay-title" data-tauri-drag-region>
             Live Transcript
           </span>
-          {isPaused && <span className="overlay-paused-badge">Paused</span>}
+          {isPaused && (
+            <span className="overlay-paused-badge" data-tauri-drag-region>
+              Paused
+            </span>
+          )}
         </div>
 
-        <div className="overlay-controls">
+        <div className="overlay-controls" onMouseDown={stopDragPropagation}>
           <button
             type="button"
             className="overlay-ctrl-btn primary"
+            onMouseDown={stopDragPropagation}
             onClick={() => invoke("start_transcription").catch(() => {})}
             disabled={phase !== "idle"}
             title={`Start (${shortcutHint("start_transcription", "⌥⌘S")})`}
@@ -74,6 +94,7 @@ function Overlay() {
           <button
             type="button"
             className="overlay-ctrl-btn"
+            onMouseDown={stopDragPropagation}
             onClick={() =>
               invoke(
                 isPaused ? "resume_transcription" : "pause_transcription",
@@ -87,6 +108,7 @@ function Overlay() {
           <button
             type="button"
             className="overlay-ctrl-btn danger"
+            onMouseDown={stopDragPropagation}
             onClick={() => invoke("stop_transcription").catch(() => {})}
             disabled={!isListening && !isPaused}
             title={`Stop (${shortcutHint("stop_transcription", "⌥⌘X")})`}
@@ -96,10 +118,12 @@ function Overlay() {
           <button
             type="button"
             className="overlay-close-btn"
+            onMouseDown={stopDragPropagation}
             onClick={handleClose}
             aria-label="Hide live transcript overlay"
+            title={`Hide overlay (Esc or ${shortcutHint("toggle_overlay", "⌥⌘R")})`}
           >
-            Close
+            ×
           </button>
         </div>
       </header>

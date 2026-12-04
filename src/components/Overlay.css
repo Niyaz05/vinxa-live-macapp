@@ -32,18 +32,21 @@ body,
   background-color: rgba(10, 12, 16, 0.72);
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
   user-select: none;
-  cursor: grab;
   flex-shrink: 0;
 }
 
-.overlay-header:active {
-  cursor: grabbing;
-}
-
 .overlay-title-group {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
+  cursor: grab;
+  padding: 2px 0;
+}
+
+.overlay-title-group:active {
+  cursor: grabbing;
 }
 
 .overlay-dot {
@@ -119,11 +122,16 @@ body,
   color: #f8fafc;
   border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 6px;
-  padding: 3px 10px;
+  padding: 2px 9px;
   font-family: inherit;
-  font-size: 11px;
-  font-weight: 600;
+  font-size: 14px;
+  line-height: 1.2;
+  font-weight: 700;
   cursor: pointer;
+}
+
+.overlay-controls button {
+  -webkit-app-region: no-drag;
 }
 
 .overlay-close-btn:hover {
